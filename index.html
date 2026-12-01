@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.26">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.30">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.26">
-  <title>KALAP Management System v2.2.26</title>
+  <meta name="application-version" content="2.2.30">
+  <title>KALAP Management System v2.2.30</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -864,6 +864,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .date-range-control { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:9px 11px; background:#fff; border:1px solid var(--line); border-radius:13px; }
 .finance-date-control { display:flex; flex-direction:column; gap:6px; color:var(--muted); font-size:10px; font-weight:700; }
 .finance-date-control input { min-width:160px; }
+.monthly-book-panel { border:1px solid color-mix(in srgb,var(--kalap-red) 14%,var(--line)); }
+.monthly-book-toolbar { display:flex; align-items:end; flex-wrap:wrap; gap:9px; margin:4px 0 14px; }
+.monthly-book-toolbar label { display:grid; gap:5px; color:var(--muted); font-size:10px; font-weight:800; }
+.monthly-book-toolbar input { min-width:170px; min-height:39px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); }
+.monthly-book-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 12px; }
+.monthly-book-metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px; margin:12px 0 14px; }
+.monthly-book-metric { min-width:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--paper); }
+.monthly-book-metric small { display:block; color:var(--muted); font-size:9px; font-weight:800; text-transform:uppercase; letter-spacing:.03em; }
+.monthly-book-metric strong { display:block; margin-top:7px; color:var(--ink); font-size:clamp(13px,1.5vw,18px); line-height:1.3; overflow-wrap:anywhere; }
+.monthly-book-ledger { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 16px; padding:12px 0; border-top:1px solid var(--line); font-size:11px; }
+.monthly-book-ledger strong { text-align:right; }
+.monthly-book-ledger .total-line { padding-top:10px; border-top:1px dashed var(--line); color:var(--kalap-red); font-weight:900; }
+.monthly-book-note { margin-top:12px; padding:10px 12px; border-radius:10px; background:color-mix(in srgb,var(--kalap-cream) 74%,#fff); color:var(--muted); font-size:10px; line-height:1.6; }
+@media(max-width:900px) { .monthly-book-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .date-range-control label { display:grid; gap:4px; color:var(--muted); font-size:9px; font-weight:800; }
 .date-range-control input { min-width:132px; width:150px; min-height:36px; padding:7px 9px; font-size:11px; }
 .chart-click-hint { margin-top:8px; color:var(--muted); font-size:10px; }
@@ -1159,6 +1173,49 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
 }
 
 
+
+.manual-cash-book-panel { border-color:color-mix(in srgb,var(--kalap-red) 16%,var(--line)); }
+.manual-cash-book-month-title { align-self:center; margin-left:auto; color:var(--kalap-red); font-size:11px; font-weight:900; letter-spacing:.08em; text-align:right; }
+.manual-cash-book-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:10px 0 16px; }
+.manual-cash-book-summary article { min-width:0; padding:12px; border:1px solid var(--line); border-radius:11px; background:var(--paper); }
+.manual-cash-book-summary small { display:block; color:var(--muted); font-size:9px; font-weight:800; text-transform:uppercase; }
+.manual-cash-book-summary strong { display:block; margin-top:7px; font-size:clamp(13px,1.5vw,18px); overflow-wrap:anywhere; }
+.manual-cash-book-summary article.difference-positive strong { color:#267b55; }
+.manual-cash-book-summary article.difference-negative strong { color:#b34f48; }
+.manual-cash-book-form { padding:14px; border:1px solid var(--line); border-radius:12px; background:#fcfdfb; }
+.manual-cash-book-form-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:13px; }
+.manual-cash-book-form-heading strong { display:block; font-size:12px; }
+.manual-cash-book-form-heading span { display:block; margin-top:4px; color:var(--muted); font-size:10px; }
+.manual-cash-book-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px; }
+.manual-cash-book-field { display:grid; align-content:start; gap:6px; min-width:0; color:#657066; font-size:10px; font-weight:800; }
+.manual-cash-book-field input,.manual-cash-book-field select,.manual-cash-book-field textarea { width:100%; min-width:0; padding:10px 11px; font-size:11px; font-weight:500; }
+.manual-cash-book-field textarea { resize:vertical; min-height:64px; }
+.manual-cash-book-field input[readonly] { color:#687468; background:#f1f4ef; }
+.manual-cash-book-field.field-wide { grid-column:1/-1; }
+.manual-cash-book-difference-labels { display:grid; grid-template-columns:minmax(125px,.7fr) minmax(0,1fr); gap:8px; }
+.manual-cash-book-difference { display:grid; grid-template-columns:minmax(125px,.7fr) minmax(0,1fr); gap:8px; }
+.manual-cash-book-difference-help { color:var(--muted); font-size:10px; font-weight:500; line-height:1.5; }
+.manual-cash-book-difference-preview { padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:#f6f7f3; color:var(--muted); font-size:11px; font-weight:700; }
+.manual-cash-book-difference-preview.positive { border-color:#b8dcc8; background:#f0f8f2; color:#267b55; }
+.manual-cash-book-difference-preview.negative { border-color:#efc4c1; background:#fff2f1; color:#b34f48; }
+.manual-cash-book-difference-label { display:block; margin-bottom:3px; font-size:10px; font-weight:700; }
+.manual-cash-book-number strong { display:block; }
+.manual-cash-book-form-actions { display:flex; justify-content:flex-end; margin-top:13px; }
+.manual-cash-book-records-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:19px 0 10px; font-size:11px; }
+.manual-cash-book-records-heading span { color:var(--muted); font-size:10px; }
+.manual-cash-book-table-wrap { border:1px solid var(--line); border-radius:10px; }
+.manual-cash-book-table { min-width:930px; }
+.manual-cash-book-table th { font-size:9px; }
+.manual-cash-book-table td { vertical-align:top; }
+.manual-cash-book-row-title { margin-top:4px; color:var(--muted); font-size:9px; font-weight:600; }
+.manual-cash-book-number { white-space:nowrap; text-align:right; }
+.manual-cash-book-number.positive { color:#267b55; font-weight:800; }
+.manual-cash-book-number.negative { color:#b34f48; font-weight:800; }
+.manual-cash-book-actions { display:flex; align-items:center; gap:9px; white-space:nowrap; }
+.manual-cash-book-actions .action-link.danger { color:#ba5049; }
+@media(max-width:900px) { .manual-cash-book-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .manual-cash-book-fields { grid-template-columns:1fr; } .manual-cash-book-field.field-wide { grid-column:auto; } .manual-cash-book-difference-labels,.manual-cash-book-difference { grid-template-columns:minmax(112px,.8fr) minmax(0,1fr); } .manual-cash-book-month-title { width:100%; margin:4px 0 0; text-align:left; } .monthly-book-toolbar { align-items:stretch; } .monthly-book-toolbar label { flex:1 1 100%; } .manual-cash-book-form-heading { align-items:flex-start; flex-direction:column; } }
+
 /* Dashboard Mitra: lima ringkasan tetap rapi di desktop dan responsif di layar kecil. */
 .stats-grid.partner-dashboard-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .partner-sales-date-range { width: 100%; justify-content: flex-start; }
@@ -1217,7 +1274,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.26</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.30</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1323,9 +1380,13 @@ let dashboardTo = jakartaDateKey(new Date());
 let dashboardDateKey = jakartaDateKey(new Date());
 let financeFromDate = jakartaDateKey(new Date());
 let financeToDate = jakartaDateKey(new Date());
-let financeSalesCurrentPage = 1;
-let financeStockCurrentPage = 1;
-const financePageSize = 10;
+let financeBookMonth = jakartaMonthKey(new Date());
+let manualCashBookEntries = [];
+let manualCashBookLoading = false;
+let manualCashBookError = "";
+let manualCashBookUnsubscribers = [];
+let manualCashBookFormDate = jakartaDateKey(new Date());
+let manualCashBookEditingId = "";
 let partnerTransferDate = jakartaDateKey(new Date());
 let chartDays = 31;
 let selectedClosingDateKey = jakartaDateKey(new Date());
@@ -1383,7 +1444,7 @@ let financeUnsubscribers = [];
 let store = {
   menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [],
   dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [], financeMovements: [],
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [],
   transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [],
   dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null
 };
@@ -1405,6 +1466,11 @@ function jakartaDateKey(date) {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 function jakartaMonthKey(date) { return jakartaDateKey(date).slice(0, 7); }
+function previousJakartaMonthKey(date = new Date()) {
+  const [year, month] = jakartaMonthKey(date).split("-").map(Number);
+  const previous = new Date(Date.UTC(year, month - 2, 1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, "0")}`;
+}
 function dateFromKey(key, end = false) { return new Date(`${key}T${end ? "23:59:59.999" : "00:00:00.000"}+07:00`); }
 function monthBounds(key) {
   const [year, month] = key.split("-").map(Number);
@@ -3872,7 +3938,7 @@ async function callApi(name, payload = {}) {
 function safeUnsubscribe(list) { list.forEach(unsub => { try { unsub(); } catch (_) {} }); list.length = 0; }
 function resetStore() {
   store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [], financeMovements: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
   menusLoaded = false;
   pendingStockRequestsLoaded = false;
   pendingLabelPrintRequestsLoaded = false;
@@ -3919,8 +3985,12 @@ async function startApp() {
     dashboardDateKey = historyDate;
     financeFromDate = historyDate;
     financeToDate = historyDate;
-    financeSalesCurrentPage = 1;
-    financeStockCurrentPage = 1;
+    financeBookMonth = jakartaMonthKey(new Date());
+    manualCashBookEntries = [];
+    manualCashBookLoading = false;
+    manualCashBookError = "";
+    manualCashBookFormDate = historyDate;
+    manualCashBookEditingId = "";
     posTransactionSearchQuery = "";
     stockDailyDateKey = historyDate;
     stockDailySearchQuery = "";
@@ -3943,6 +4013,7 @@ async function startApp() {
       safeUnsubscribe(dashboardTodayUnsubscribers);
       safeUnsubscribe(transferUnsubscribers);
       safeUnsubscribe(financeUnsubscribers);
+      safeUnsubscribe(manualCashBookUnsubscribers);
       if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
       if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
       if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
@@ -4045,6 +4116,11 @@ function stopPageSubscriptions() {
   safeUnsubscribe(dashboardTodayUnsubscribers);
   safeUnsubscribe(transferUnsubscribers);
   safeUnsubscribe(financeUnsubscribers);
+  safeUnsubscribe(manualCashBookUnsubscribers);
+  manualCashBookEntries = [];
+  manualCashBookLoading = false;
+  manualCashBookError = "";
+  manualCashBookEditingId = "";
   // These named bindings are module-local; explicitly clear them as well.
   if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
   if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
@@ -4177,7 +4253,10 @@ function startPageSubscriptions(page) {
       subscribeUsersForPage();
       break;
     case "finance":
-      if (role === "superadmin") subscribeFinanceRange(financeFromDate, financeToDate);
+      if (role === "superadmin") {
+        subscribeFinanceRange(financeFromDate, financeToDate);
+        subscribeManualCashBook(financeBookMonth || jakartaMonthKey(new Date()));
+      }
       break;
     case "requests":
       subscribeStockRequestsForPage();
@@ -4505,22 +4584,173 @@ function subscribeFinanceRange(fromKey = financeFromDate, toKey = financeToDate)
   financeFromDate = range.from;
   financeToDate = range.to;
   store.financeTransactions = [];
-  store.financeMovements = [];
   const startTs = Timestamp.fromDate(range.start);
   const endTs = Timestamp.fromDate(range.end);
-  const build = name => query(collection(db, name),
+  const txQuery = query(collection(db, "transactions"),
     where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
     orderBy("createdAt", "asc"), limit(10000));
 
-  financeUnsubscribers.push(onSnapshot(build("transactions"), snap => {
+  financeUnsubscribers.push(onSnapshot(txQuery, snap => {
     store.financeTransactions = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
     renderIfPage("finance");
   }, onDataError));
-  financeUnsubscribers.push(onSnapshot(build("stockMovements"), snap => {
-    store.financeMovements = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    renderIfPage("finance");
-  }, onDataError));
 }
+
+function subscribeManualCashBook(monthKey = financeBookMonth) {
+  if (!/^\d{4}-\d{2}$/.test(String(monthKey || ""))) return;
+  safeUnsubscribe(manualCashBookUnsubscribers);
+  financeBookMonth = monthKey;
+  manualCashBookEntries = [];
+  manualCashBookLoading = true;
+  manualCashBookError = "";
+  const entriesQuery = query(
+    collection(db, "manualCashBookEntries"),
+    where("monthKey", "==", monthKey),
+    limit(1000)
+  );
+  manualCashBookUnsubscribers.push(onSnapshot(entriesQuery, snap => {
+    manualCashBookEntries = snap.docs.map(item => ({ id: item.id, ...item.data() }))
+      .sort((a, b) => String(b.dateKey || "").localeCompare(String(a.dateKey || ""))
+        || (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
+    manualCashBookLoading = false;
+    manualCashBookError = snap.size >= 1000
+      ? "Daftar mencapai 1.000 catatan. Hubungi Admin untuk pengarsipan sebelum menambah catatan baru."
+      : "";
+    renderIfPage("finance");
+  }, error => {
+    manualCashBookLoading = false;
+    manualCashBookError = friendlyError(error);
+    renderIfPage("finance");
+    onDataError(error);
+  }));
+}
+
+function manualCashBookTitle(dateKey) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ""))) return "Pembukuan";
+  const date = dateFromKey(dateKey);
+  const dateLabel = new Intl.DateTimeFormat("id-ID", {
+    day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Jakarta"
+  }).format(date);
+  return `Pembukuan tanggal ${dateLabel}`;
+}
+
+function updateManualCashBookDifferencePreview() {
+  const form = $("#manual-cash-book-form");
+  const preview = $("#manual-cash-book-difference-preview");
+  if (!form || !preview) return;
+  const sign = form.elements.namedItem("differenceSign")?.value || "";
+  const amount = parseMoneyInput(form.elements.namedItem("differenceAmount")?.value || "");
+  if (!["plus", "minus"].includes(sign)) {
+    preview.className = "manual-cash-book-difference-preview";
+    preview.textContent = "Pilih Plus/Minus dan masukkan nominal selisih.";
+    return;
+  }
+  const signLabel = sign === "minus" ? "Minus (−)" : "Plus (+)";
+  const signSymbol = sign === "minus" ? "−" : "+";
+  preview.className = `manual-cash-book-difference-preview ${sign === "minus" ? "negative" : "positive"}`;
+  preview.textContent = `Yang akan dicatat: ${signSymbol}${money(amount)} (${signLabel})`;
+}
+
+async function saveManualCashBookEntry(event) {
+  event.preventDefault();
+  if (profile?.role !== "superadmin") return toast("Hanya Admin yang dapat mengelola buku kas manual.", "error");
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const data = Object.fromEntries(new FormData(form));
+  const dateKey = String(data.dateKey || "");
+  const monthKey = String(financeBookMonth || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey.slice(0, 7) !== monthKey) {
+    return toast("Tanggal catatan harus berada dalam bulan pembukuan yang dipilih.", "error");
+  }
+  const description = String(data.description || "").trim();
+  if (!description) return toast("Isi keterangan pembukuan terlebih dahulu.", "error");
+  const income = parseMoneyInput(data.income);
+  const expense = parseMoneyInput(data.expense);
+  const differenceAmount = parseMoneyInput(data.differenceAmount);
+  const totalBalance = parseMoneyInput(data.totalBalance);
+  const differenceSign = String(data.differenceSign || "");
+  if (!["plus", "minus"].includes(differenceSign)) {
+    return toast("Pilih jenis selisih: Plus atau Minus.", "error");
+  }
+  if (!differenceAmount || differenceAmount <= 0) {
+    return toast("Masukkan nominal selisih. Contoh: pilih Minus lalu isi 50.000.", "error");
+  }
+  if (!Number.isSafeInteger(income) || !Number.isSafeInteger(expense)
+    || !Number.isSafeInteger(differenceAmount) || !Number.isSafeInteger(totalBalance)) {
+    return toast("Nominal terlalu besar atau tidak valid. Periksa kembali angka yang dimasukkan.", "error");
+  }
+  const payload = {
+    monthKey,
+    dateKey,
+    title: String(data.title || "").trim() || manualCashBookTitle(dateKey),
+    description,
+    income,
+    expense,
+    differenceSign,
+    differenceAmount,
+    totalBalance,
+    updatedAt: serverTimestamp(),
+    updatedByUid: profile.uid,
+    updatedByName: profile.displayName || profile.name || currentUser?.email || "Admin"
+  };
+  setBusy(button, true, manualCashBookEditingId ? "Memperbarui..." : "Menyimpan...");
+  try {
+    if (manualCashBookEditingId) {
+      await updateDoc(doc(db, "manualCashBookEntries", manualCashBookEditingId), payload);
+      toast("Catatan pembukuan berhasil diperbarui.", "success");
+    } else {
+      await addDoc(collection(db, "manualCashBookEntries"), {
+        ...payload,
+        createdAt: serverTimestamp(),
+        createdByUid: profile.uid,
+        createdByName: profile.displayName || profile.name || currentUser?.email || "Admin"
+      });
+      toast("Catatan pembukuan berhasil disimpan.", "success");
+    }
+    manualCashBookEditingId = "";
+    manualCashBookFormDate = dateKey;
+    renderPage();
+  } catch (error) {
+    console.error("Manual cash book save failed", error);
+    toast(`Catatan gagal disimpan: ${friendlyError(error)}`, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function deleteManualCashBookEntry(entryId, button) {
+  if (profile?.role !== "superadmin") return toast("Hanya Admin yang dapat menghapus catatan buku kas.", "error");
+  const entry = manualCashBookEntries.find(row => row.id === entryId);
+  if (!entry) return toast("Catatan tidak ditemukan. Muat ulang halaman.", "error");
+  const ok = await kalapConfirm(
+    `Hapus catatan “${entry.description}” tanggal ${formatDate(dateFromKey(entry.dateKey))}? Tindakan ini tidak dapat dibatalkan.`,
+    { title: "Hapus catatan pembukuan", confirmText: "Hapus catatan", danger: true }
+  );
+  if (!ok) return;
+  setBusy(button, true, "Menghapus...");
+  try {
+    await deleteDoc(doc(db, "manualCashBookEntries", entryId));
+    if (manualCashBookEditingId === entryId) manualCashBookEditingId = "";
+    toast("Catatan pembukuan berhasil dihapus.", "success");
+  } catch (error) {
+    toast(`Catatan gagal dihapus: ${friendlyError(error)}`, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function editManualCashBookEntry(entryId) {
+  if (profile?.role !== "superadmin") return;
+  const entry = manualCashBookEntries.find(row => row.id === entryId);
+  if (!entry) return toast("Catatan tidak ditemukan. Muat ulang halaman.", "error");
+  manualCashBookEditingId = entryId;
+  manualCashBookFormDate = entry.dateKey || `${financeBookMonth}-01`;
+  renderPage();
+  const form = $("#manual-cash-book-form");
+  form?.scrollIntoView({ behavior: "smooth", block: "center" });
+  $("#manual-cash-book-description")?.focus();
+}
+
 function subscribePartnerTransferDate(dateKey = partnerTransferDate) {
   safeUnsubscribe(transferUnsubscribers);
   partnerTransferDate = String(dateKey || jakartaDateKey(new Date()));
@@ -5225,7 +5455,7 @@ function renderStockPage() {
   return `${pageHeading(catalogOnly ? "Menu & persediaan" : "Pemantauan stok", catalogOnly ? "Kelola daftar menu, mitra, harga, dan status menu KALAP." : "Pantau daftar menu dan ketersediaan stok hari ini.", fullResetAction)}
     ${stats}
     <section class="panel">
-      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="heading-actions"><button class="btn btn-light" data-export-menus>Ekspor daftar CSV</button>${catalogOnly ? '<button class="btn btn-primary" data-export-today-menus-pdf>Ekspor menu tersedia hari ini (PDF)</button>' : ''}</div>`)}
+      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="heading-actions">${catalogOnly ? '<button class="btn btn-primary" data-export-active-menus-pdf>Ekspor Menu Aktif (PDF)</button><button class="btn btn-danger" data-export-inactive-menus-pdf>Ekspor Menu Nonaktif (PDF)</button>' : '<button class="btn btn-light" data-export-menus>Ekspor daftar CSV</button>'}</div>`)}
       <div class="table-toolbar"><input id="menu-search" type="search" value="${escapeHtml(menuListSearchQuery)}" placeholder="Cari nama menu, mitra, atau ID QR..."><select id="menu-status-filter"><option value="all" ${menuStatusFilter === "all" ? "selected" : ""}>Semua status</option><option value="active" ${menuStatusFilter === "active" ? "selected" : ""}>Aktif</option><option value="inactive" ${menuStatusFilter === "inactive" ? "selected" : ""}>Nonaktif</option></select></div>
       <div class="table-wrap"><table id="all-menu-table"><thead><tr><th>Nama menu</th><th>Mitra</th><th>Harga jual</th>${stockColumn}<th>ID QR</th><th>Status</th>${profile.role === "superadmin" ? "<th>Aksi</th>" : ""}</tr></thead><tbody>${visibleMenus.length ? visibleMenus.map(menu => `<tr data-menu-row><td><strong>${escapeHtml(menu.name)}</strong></td><td>${escapeHtml(menu.partnerName || "—")}</td><td>${money(menu.price)}</td>${stockCell(menu)}<td><code>${escapeHtml(menuQrPayload(menu))}</code></td><td><span class="status ${menu.active !== false ? "success" : "inactive"}">${menu.active !== false ? "Aktif" : "Nonaktif"}</span></td>${profile.role === "superadmin" ? `<td><div class="account-actions"><button class="action-link" data-edit-menu="${menu.id}">Edit</button><button class="action-link danger-link" data-delete-menu="${menu.id}">Hapus</button></div></td>` : ""}</tr>`).join("") : `<tr><td colspan="${emptyColspan}" class="table-empty">Tidak ada menu yang cocok dengan pencarian.</td></tr>`}</tbody></table></div>
       <div class="pagination-row"><span class="helper-text">Halaman ${menuListCurrentPage} dari ${pages} · ${integer(filteredMenus.length)} menu</span><div class="page-buttons"><button type="button" data-menu-list-page="prev" ${menuListCurrentPage <= 1 ? "disabled" : ""} aria-label="Sebelumnya" title="Sebelumnya">‹</button><button type="button" data-menu-list-page="next" ${menuListCurrentPage >= pages ? "disabled" : ""} aria-label="Berikutnya" title="Berikutnya">›</button></div></div>
@@ -5308,79 +5538,132 @@ function financeRangeControls() {
   return `<div class="date-range-control finance-range-control"><label>Dari tanggal<input type="date" id="finance-from" value="${financeFromDate}"></label><label>Sampai tanggal<input type="date" id="finance-to" value="${financeToDate}"></label><button class="btn btn-primary" id="apply-finance-range" type="button">Terapkan</button></div>`;
 }
 
-function renderFinancePagination(totalRows, currentPage, prefix) {
-  const totalPages = Math.max(1, Math.ceil(totalRows / financePageSize));
-  const first = totalRows ? (currentPage - 1) * financePageSize + 1 : 0;
-  const last = Math.min(currentPage * financePageSize, totalRows);
-  const pageNumbers = totalPages <= 7
-    ? Array.from({ length: totalPages }, (_, index) => index + 1)
-    : [...new Set([1, Math.max(2, currentPage - 1), currentPage, Math.min(totalPages - 1, currentPage + 1), totalPages])].sort((a, b) => a - b);
-  const numberedButtons = pageNumbers.map((page, index) => `${index && page - pageNumbers[index - 1] > 1 ? '<span class="page-ellipsis">…</span>' : ''}<button type="button" class="${page === currentPage ? 'active-page' : ''}" data-${prefix}-page-number="${page}" aria-current="${page === currentPage ? 'page' : 'false'}">${page}</button>`).join("");
-  return `<div class="pagination-row"><span class="helper-text">${totalRows ? `Menampilkan ${integer(first)}–${integer(last)} dari ${integer(totalRows)} data` : "Tidak ada data"} · Halaman ${currentPage} dari ${totalPages} · ${financePageSize} per halaman</span><div class="page-buttons"><button type="button" data-${prefix}-page="prev" ${currentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-${prefix}-page="next" ${currentPage >= totalPages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div>`;
+function renderMonthlyBookSection() {
+  const monthKey = financeBookMonth || jakartaMonthKey(new Date());
+  const monthLabel = new Intl.DateTimeFormat("id-ID", {
+    month: "long", year: "numeric", timeZone: "Asia/Jakarta"
+  }).format(dateFromKey(`${monthKey}-01`));
+  const editing = manualCashBookEditingId
+    ? manualCashBookEntries.find(row => row.id === manualCashBookEditingId) || null
+    : null;
+  const monthRangeValue = monthRange(monthKey);
+  const monthEnd = jakartaDateKey(new Date(monthRangeValue.end.getTime() - 86400000));
+  const defaultDate = manualCashBookFormDate?.startsWith(`${monthKey}-`)
+    ? manualCashBookFormDate
+    : (monthKey === jakartaMonthKey(new Date()) ? jakartaDateKey(new Date()) : `${monthKey}-01`);
+  const formDate = editing?.dateKey || defaultDate;
+  const formTitle = editing?.title || manualCashBookTitle(formDate);
+  const canManage = profile?.role === "superadmin";
+  const rows = manualCashBookEntries;
+  const totalIncome = rows.reduce((sum, row) => sum + Number(row.income || 0), 0);
+  const totalExpense = rows.reduce((sum, row) => sum + Number(row.expense || 0), 0);
+  const totalPlus = rows.reduce((sum, row) => sum + (row.differenceSign === "minus" ? 0 : Number(row.differenceAmount || 0)), 0);
+  const totalMinus = rows.reduce((sum, row) => sum + (row.differenceSign === "minus" ? Number(row.differenceAmount || 0) : 0), 0);
+  const latestBalance = rows.length ? Number(rows[0].totalBalance || 0) : 0;
+  const summaryCards = `
+    <div class="manual-cash-book-summary">
+      <article><small>Total pemasukan</small><strong>${money(totalIncome)}</strong></article>
+      <article><small>Total pengeluaran</small><strong>${money(totalExpense)}</strong></article>
+      <article class="difference-positive"><small>Total selisih Plus (+)</small><strong>${money(totalPlus)}</strong></article>
+      <article class="difference-negative"><small>Total selisih Minus (−)</small><strong>${money(totalMinus)}</strong></article>
+      <article><small>Selisih bersih</small><strong>${money(totalPlus - totalMinus)}</strong></article>
+      <article><small>Saldo terakhir</small><strong>${money(latestBalance)}</strong></article>
+    </div>`;
+  const formMarkup = canManage ? `
+    <form id="manual-cash-book-form" class="manual-cash-book-form">
+      <div class="manual-cash-book-form-heading">
+        <div><strong>${editing ? "Ubah catatan pembukuan" : "Tambah catatan pembukuan"}</strong><span>Seluruh nominal diisi manual dan tidak mengambil angka dari transaksi POS.</span></div>
+        ${editing ? `<button type="button" class="btn btn-light" id="cancel-manual-cash-book-edit">Batal ubah</button>` : ""}
+      </div>
+      <div class="manual-cash-book-fields">
+        <label class="manual-cash-book-field field-wide">Judul berdasarkan tanggal dan bulan<input id="manual-cash-book-title" name="title" type="text" maxlength="120" value="${escapeHtml(formTitle)}" data-generated-title="${escapeHtml(manualCashBookTitle(formDate))}" required></label>
+        <label class="manual-cash-book-field">Tanggal<input id="manual-cash-book-date" name="dateKey" type="date" min="${monthKey}-01" max="${monthEnd}" value="${escapeHtml(formDate)}" required></label>
+        <label class="manual-cash-book-field field-wide">Keterangan<textarea id="manual-cash-book-description" name="description" rows="2" maxlength="500" placeholder="Contoh: Pembelian bahan, pemasukan tambahan, pembayaran sewa..." required>${escapeHtml(editing?.description || "")}</textarea></label>
+        <label class="manual-cash-book-field">Pemasukan (Rp)<input name="income" type="text" inputmode="numeric" data-money-input placeholder="0" value="${editing ? escapeHtml(formatMoneyInput(editing.income || 0)) : ""}"></label>
+        <label class="manual-cash-book-field">Pengeluaran (Rp)<input name="expense" type="text" inputmode="numeric" data-money-input placeholder="0" value="${editing ? escapeHtml(formatMoneyInput(editing.expense || 0)) : ""}"></label>
+        <div class="manual-cash-book-field field-wide manual-cash-book-difference-field">
+          <div class="manual-cash-book-difference-labels">
+            <label for="manual-cash-book-difference-sign">Jenis selisih</label>
+            <label for="manual-cash-book-difference-amount">Nominal selisih (Rp)</label>
+          </div>
+          <div class="manual-cash-book-difference">
+            <select id="manual-cash-book-difference-sign" name="differenceSign" aria-label="Pilih jenis selisih" required>
+              <option value="" disabled ${!editing ? "selected" : ""}>Pilih Plus/Minus</option>
+              <option value="plus" ${editing?.differenceSign === "plus" ? "selected" : ""}>Plus (+)</option>
+              <option value="minus" ${editing?.differenceSign === "minus" ? "selected" : ""}>Minus (−)</option>
+            </select>
+            <input id="manual-cash-book-difference-amount" name="differenceAmount" type="text" inputmode="numeric" data-money-input placeholder="Contoh: 50.000" value="${editing && Number(editing.differenceAmount || 0) > 0 ? escapeHtml(formatMoneyInput(editing.differenceAmount)) : ""}" required>
+          </div>
+          <small class="manual-cash-book-difference-help">Pilih Plus atau Minus, lalu masukkan nominalnya. Contoh: pilih Minus dan isi 50.000 untuk mencatat −Rp50.000.</small>
+          <div id="manual-cash-book-difference-preview" class="manual-cash-book-difference-preview" aria-live="polite"></div>
+        </div>
+        <label class="manual-cash-book-field">Total saldo (Rp)<input name="totalBalance" type="text" inputmode="numeric" data-money-input placeholder="0" value="${editing ? escapeHtml(formatMoneyInput(editing.totalBalance || 0)) : ""}" required></label>
+      </div>
+      <div class="manual-cash-book-form-actions"><button type="submit" class="btn btn-primary">${editing ? "Simpan Perubahan" : "Simpan Catatan"}</button></div>
+    </form>` : `<div class="monthly-book-note">Akun ini hanya dapat melihat catatan buku kas. Input, perubahan, dan penghapusan hanya tersedia untuk Superadmin.</div>`;
+  const tableRows = rows.map(row => {
+    const sign = row.differenceSign === "minus" ? "−" : "+";
+    const signLabel = row.differenceSign === "minus" ? "Minus" : "Plus";
+    const differenceClass = row.differenceSign === "minus" ? "negative" : "positive";
+    return `<tr>
+      <td><strong>${escapeHtml(formatDate(dateFromKey(row.dateKey), { day: "numeric", month: "short", year: "numeric" }))}</strong><div class="manual-cash-book-row-title">${escapeHtml(row.title || manualCashBookTitle(row.dateKey))}</div></td>
+      <td>${escapeHtml(row.description || "—")}</td>
+      <td class="manual-cash-book-number">${money(row.income || 0)}</td>
+      <td class="manual-cash-book-number">${money(row.expense || 0)}</td>
+      <td class="manual-cash-book-number ${differenceClass}"><span class="manual-cash-book-difference-label">${signLabel} (${sign})</span><strong>${money(row.differenceAmount || 0)}</strong></td>
+      <td class="manual-cash-book-number"><strong>${money(row.totalBalance || 0)}</strong></td>
+      ${canManage ? `<td><div class="manual-cash-book-actions"><button type="button" class="action-link" data-edit-cash-book="${escapeHtml(row.id)}">Ubah</button><button type="button" class="action-link danger" data-delete-cash-book="${escapeHtml(row.id)}">Hapus</button></div></td>` : ""}
+    </tr>`;
+  }).join("");
+  const tableMarkup = manualCashBookLoading
+    ? `<div class="monthly-book-note">Memuat catatan manual bulan ${escapeHtml(monthLabel)}...</div>`
+    : manualCashBookError && !rows.length
+      ? `<div class="monthly-book-note">${escapeHtml(manualCashBookError)}</div>`
+      : `<div class="table-wrap manual-cash-book-table-wrap"><table class="manual-cash-book-table"><thead><tr><th>Tanggal / judul</th><th>Keterangan</th><th>Pemasukan</th><th>Pengeluaran</th><th>Selisih (jenis dan nominal)</th><th>Total saldo</th>${canManage ? "<th>Aksi</th>" : ""}</tr></thead><tbody>${tableRows || `<tr><td colspan="${canManage ? 7 : 6}" class="table-empty">Belum ada catatan manual untuk bulan ${escapeHtml(monthLabel)}.</td></tr>`}</tbody></table></div>`;
+  return `<section class="panel monthly-book-panel manual-cash-book-panel">
+    ${panelHeader("Pembukuan Manual", "Isi jenis selisih (Plus/Minus) dan nominalnya secara terpisah agar nilai selisih terlihat jelas.")}
+    <div class="monthly-book-toolbar">
+      <label for="finance-book-month">Bulan pembukuan<input type="month" id="finance-book-month" value="${escapeHtml(monthKey)}" max="${jakartaMonthKey(new Date())}"></label>
+      <span class="manual-cash-book-month-title">PEMBUKUAN BULAN ${escapeHtml(monthLabel.toLocaleUpperCase("id-ID"))}</span>
+    </div>
+    ${summaryCards}
+    ${formMarkup}
+    ${manualCashBookError && rows.length ? `<div class="monthly-book-note">${escapeHtml(manualCashBookError)}</div>` : ""}
+    <div class="manual-cash-book-records-heading"><strong>Catatan ${escapeHtml(monthLabel)}</strong><span>${integer(rows.length)} catatan</span></div>
+    ${tableMarkup}
+  </section>`;
 }
 
 function renderFinancePage() {
   const fromKey = financeFromDate || jakartaDateKey(new Date());
   const toKey = financeToDate || fromKey;
   const txs = store.financeTransactions.filter(row => row.status !== "cancelled" && dayKeyFromTimestamp(row.createdAt) >= fromKey && dayKeyFromTimestamp(row.createdAt) <= toKey);
-  const movements = store.financeMovements.filter(row => !row.hiddenFromDaily && !row.voided && dayKeyFromTimestamp(row.createdAt) >= fromKey && dayKeyFromTimestamp(row.createdAt) <= toKey);
   const omzet = sumBy(txs, "total");
   const soldQty = txs.reduce((sum, tx) => sum + (tx.items || []).reduce((qty, item) => qty + Number(item.qty || 0), 0), 0);
   const paymentBreakdown = { cash: 0, qris: 0, transfer: 0, kalap_operational: 0 };
   const allocation = summarizeRevenueAllocation(txs);
   const partnerCommission = allocation.partnerCommission;
   const partnerShare = allocation.partnerShare;
-  const menuSales = new Map();
+  const menuKeys = new Set();
   for (const tx of txs) {
-    paymentBreakdown[tx.paymentMethod] = (paymentBreakdown[tx.paymentMethod] || 0) + Number(tx.total || 0);
-    for (const item of tx.items || []) {
-      const subtotal = Number(item.subtotal || (Number(item.price || 0) * Number(item.qty || 0)));
-      const menuKey = String(item.menuId || item.name || "unknown");
-      const row = menuSales.get(menuKey) || { menuId: item.menuId || "", name: item.name || "Menu", partnerName: item.partnerName || "—", qty: 0, amount: 0 };
-      row.qty += Number(item.qty || 0);
-      row.amount += subtotal;
-      menuSales.set(menuKey, row);
-    }
+    const method = String(tx.paymentMethod || "cash").toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(paymentBreakdown, method)) paymentBreakdown[method] += Number(tx.total || 0);
+    for (const item of tx.items || []) menuKeys.add(String(item.menuId || item.name || "unknown"));
   }
-  const stockByMenu = new Map();
-  for (const movement of movements) {
-    const key = String(movement.menuId || movement.menuName || "unknown");
-    const row = stockByMenu.get(key) || { menuId: movement.menuId || "", name: movement.menuName || "Menu", partnerName: movement.partnerName || "—", incoming: 0, returned: 0, adjustment: 0 };
-    if (movement.type === "in") row.incoming += Number(movement.editedQty || movement.qty || 0);
-    else if (movement.type === "sale_cancel") row.returned += Number(movement.qty || 0);
-    else if (movement.type === "adjustment") row.adjustment += Number(movement.adjustmentDelta || 0);
-    stockByMenu.set(key, row);
-  }
-  const allMenuKeys = new Set([...menuSales.keys(), ...stockByMenu.keys()]);
-  const stockRows = [...allMenuKeys].map(key => {
-    const sale = menuSales.get(key) || { menuId: "", name: "Menu", partnerName: "—", qty: 0, amount: 0 };
-    const stock = stockByMenu.get(key) || { menuId: "", incoming: 0, returned: 0, adjustment: 0 };
-    const menuId = sale.menuId || stock.menuId;
-    const menu = menuId ? store.menus.find(item => item.id === menuId) : null;
-    return { ...sale, ...stock, menuId, name: sale.name !== "Menu" ? sale.name : stock.name, partnerName: sale.partnerName !== "—" ? sale.partnerName : stock.partnerName, currentStock: menu ? menuStockForDate(menu) : null };
-  }).sort((a, b) => a.name.localeCompare(b.name));
   const fromText = formatDate(dateFromKey(fromKey), { day: "numeric", month: "long", year: "numeric" });
   const toText = formatDate(dateFromKey(toKey), { day: "numeric", month: "long", year: "numeric" });
   const dateText = fromKey === toKey ? fromText : `${fromText} sampai ${toText}`;
-  const sortedSales = sortNewest(txs);
-  const salesPages = Math.max(1, Math.ceil(sortedSales.length / financePageSize));
-  financeSalesCurrentPage = Math.min(Math.max(1, financeSalesCurrentPage), salesPages);
-  const visibleSales = sortedSales.slice((financeSalesCurrentPage - 1) * financePageSize, financeSalesCurrentPage * financePageSize);
-  const stockPages = Math.max(1, Math.ceil(stockRows.length / financePageSize));
-  financeStockCurrentPage = Math.min(Math.max(1, financeStockCurrentPage), stockPages);
-  const visibleStockRows = stockRows.slice((financeStockCurrentPage - 1) * financePageSize, financeStockCurrentPage * financePageSize);
 
-  return `${pageHeading("Keuangan", `Laporan omzet, keuntungan KALAP, dan pergerakan stok pada ${dateText}.`, financeRangeControls())}
+  return `${pageHeading("Keuangan", `Laporan omzet, pendapatan KALAP, dan pembagian hasil pada ${dateText}.`, financeRangeControls())}
     <section class="stats-grid">
       ${statCard("Omzet penjualan", money(omzet), "↗", `${integer(txs.length)} transaksi selesai`)}
       ${statCard("Keuntungan KALAP", money(partnerCommission), "％", "Komisi 20% dari penjualan menu mitra")}
       ${statCard("Bagian mitra", money(partnerShare), "◉", "80% dari penjualan menu mitra")}
       ${statCard("Unit terjual", `${integer(soldQty)} unit`, "▣", "Jumlah semua item transaksi")}
-      ${statCard("Menu terjual", integer(menuSales.size), "▤", "Jumlah jenis menu yang terjual")}
+      ${statCard("Menu terjual", integer(menuKeys.size), "▤", "Jumlah jenis menu yang terjual")}
     </section>
-    <section class="panel">${panelHeader("Rincian pembayaran", `Metode pembayaran pada ${dateText}`)}<div class="summary-list"><div class="summary-row"><span>Tunai</span><strong>${money(paymentBreakdown.cash)}</strong></div><div class="summary-row"><span>QRIS</span><strong>${money(paymentBreakdown.qris)}</strong></div><div class="summary-row"><span>Transfer</span><strong>${money(paymentBreakdown.transfer)}</strong></div><div class="summary-row"><span>Operasional</span><strong>${money(paymentBreakdown.kalap_operational)}</strong></div><div class="summary-divider"></div><div class="summary-row"><span>Keuntungan KALAP (20%)</span><strong>${money(partnerCommission)}</strong></div><div class="summary-row"><span>Bagian mitra (80%)</span><strong>${money(partnerShare)}</strong></div></div></section>
-    <section class="panel">${panelHeader("Rincian penjualan", `${integer(txs.length)} transaksi · ${integer(menuSales.size)} jenis menu pada ${dateText}`)}${renderTransactionTable(visibleSales, true)}${renderFinancePagination(sortedSales.length, financeSalesCurrentPage, "finance-sales")}</section>
-    <section class="panel">${panelHeader("Penjualan dan pergerakan stok per menu", `Menampilkan ${integer(stockRows.length)} menu pada ${dateText}`)}<div class="table-wrap"><table><thead><tr><th>Menu / mitra</th><th>Stok masuk</th><th>Terjual</th><th>Stok kembali</th><th>Koreksi</th><th>Omzet</th><th>Stok saat ini</th></tr></thead><tbody>${visibleStockRows.map(row => `<tr><td><strong>${escapeHtml(row.name)}</strong><div class="muted">${escapeHtml(row.partnerName || "—")}</div></td><td>${integer(row.incoming)}</td><td>${integer(row.qty)}</td><td>${integer(row.returned)}</td><td>${row.adjustment > 0 ? "+" : ""}${integer(row.adjustment)}</td><td><strong>${money(row.amount)}</strong></td><td>${row.currentStock === null ? "—" : `${integer(row.currentStock)} unit`}</td></tr>`).join("") || `<tr><td colspan="7" class="table-empty">Tidak ada penjualan atau pergerakan stok pada rentang tanggal ini.</td></tr>`}</tbody></table></div>${renderFinancePagination(stockRows.length, financeStockCurrentPage, "finance-stock")}</section>`;
+    ${renderMonthlyBookSection()}
+    <section class="panel">${panelHeader("Rincian pembayaran", `Metode pembayaran pada ${dateText}`)}<div class="summary-list"><div class="summary-row"><span>Tunai</span><strong>${money(paymentBreakdown.cash)}</strong></div><div class="summary-row"><span>QRIS</span><strong>${money(paymentBreakdown.qris)}</strong></div><div class="summary-row"><span>Transfer</span><strong>${money(paymentBreakdown.transfer)}</strong></div><div class="summary-row"><span>Operasional</span><strong>${money(paymentBreakdown.kalap_operational)}</strong></div><div class="summary-divider"></div><div class="summary-row"><span>Keuntungan KALAP (20%)</span><strong>${money(partnerCommission)}</strong></div><div class="summary-row"><span>Bagian mitra (80%)</span><strong>${money(partnerShare)}</strong></div></div></section>`;
 }
 function renderClosingPage() {
   const closedDays=store.dailyClosings.filter(row=>row.status==="closed");
@@ -5917,28 +6200,43 @@ function attachPageEvents() {
       const range = normalizeDateRange(from, to);
       financeFromDate = range.from;
       financeToDate = range.to;
-      financeSalesCurrentPage = 1;
-      financeStockCurrentPage = 1;
       subscribeFinanceRange(financeFromDate, financeToDate);
       renderPage();
     } catch (error) { toast(error.message, "error"); }
   });
-  $$('[data-finance-sales-page]').forEach(button => button.addEventListener("click", () => {
-    financeSalesCurrentPage += button.dataset.financeSalesPage === "next" ? 1 : -1;
+  $("#finance-book-month")?.addEventListener("change", event => {
+    const value = event.target.value || "";
+    if (!/^\d{4}-\d{2}$/.test(value) || value > jakartaMonthKey(new Date())) {
+      return toast("Pilih bulan yang valid dan tidak melebihi bulan berjalan.", "error");
+    }
+    financeBookMonth = value;
+    manualCashBookFormDate = value === jakartaMonthKey(new Date()) ? jakartaDateKey(new Date()) : `${value}-01`;
+    manualCashBookEditingId = "";
+    subscribeManualCashBook(value);
     renderPage();
-  }));
-  $$('[data-finance-sales-page-number]').forEach(button => button.addEventListener("click", () => {
-    financeSalesCurrentPage = Number(button.dataset.financeSalesPageNumber);
+  });
+  $("#manual-cash-book-form")?.addEventListener("submit", saveManualCashBookEntry);
+  $("#manual-cash-book-difference-sign")?.addEventListener("change", updateManualCashBookDifferencePreview);
+  $("#manual-cash-book-difference-amount")?.addEventListener("input", updateManualCashBookDifferencePreview);
+  updateManualCashBookDifferencePreview();
+  $("#manual-cash-book-date")?.addEventListener("change", event => {
+    const value = event.target.value || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.slice(0, 7) !== financeBookMonth) {
+      return toast("Tanggal harus berada di bulan pembukuan yang dipilih.", "error");
+    }
+    manualCashBookFormDate = value;
+    const title = $("#manual-cash-book-title");
+    if (title && (!title.value.trim() || title.value === title.dataset.generatedTitle)) {
+      title.value = manualCashBookTitle(value);
+      title.dataset.generatedTitle = manualCashBookTitle(value);
+    }
+  });
+  $("#cancel-manual-cash-book-edit")?.addEventListener("click", () => {
+    manualCashBookEditingId = "";
     renderPage();
-  }));
-  $$('[data-finance-stock-page]').forEach(button => button.addEventListener("click", () => {
-    financeStockCurrentPage += button.dataset.financeStockPage === "next" ? 1 : -1;
-    renderPage();
-  }));
-  $$('[data-finance-stock-page-number]').forEach(button => button.addEventListener("click", () => {
-    financeStockCurrentPage = Number(button.dataset.financeStockPageNumber);
-    renderPage();
-  }));
+  });
+  $$('[data-edit-cash-book]').forEach(button => button.addEventListener("click", () => editManualCashBookEntry(button.dataset.editCashBook)));
+  $$('[data-delete-cash-book]').forEach(button => button.addEventListener("click", () => deleteManualCashBookEntry(button.dataset.deleteCashBook, button)));
   $("#month-select")?.addEventListener("change", event => {
     const value = event.target.value;
     if (!/^\d{4}-\d{2}$/.test(value)) return;
@@ -6102,7 +6400,8 @@ function attachPageEvents() {
   updateLabelSelectionSummary();
   refreshUnifiedLabelSearch();
   $('[data-export-menus]')?.addEventListener("click", exportMenusCsv);
-  $('[data-export-today-menus-pdf]')?.addEventListener("click", exportAvailableMenusPdf);
+  $('[data-export-active-menus-pdf]')?.addEventListener("click", () => exportMenusByStatusPdf("active"));
+  $('[data-export-inactive-menus-pdf]')?.addEventListener("click", () => exportMenusByStatusPdf("inactive"));
   $("#reset-entire-system")?.addEventListener("click", event => resetEntireSystem(event.currentTarget));
   $$('[data-detail-tx]').forEach(button => button.addEventListener("click", () => showTransactionDetail(button.dataset.detailTx)));
   $$('[data-cancel-tx]').forEach(button => button.addEventListener("click", () => cancelTransactionFromHistory(button.dataset.cancelTx, button)));
@@ -7035,44 +7334,99 @@ function pdfSafeText(value) {
     .replace(/\)/g, "\\)");
 }
 
-function buildAvailableMenusPdf(menuRows, dateKey) {
+function groupMenusByPartner(menuRows) {
+  const partnerById = new Map(store.partners.map(partner => [String(partner.id), partner]));
+  const partnerByName = new Map(store.partners.map(partner => [String(partner.name || "").trim().toLocaleLowerCase("id-ID"), partner]));
+  const groups = new Map();
+  for (const menu of menuRows) {
+    const storedPartnerId = String(menu.partnerId || "").trim();
+    const storedPartnerName = String(menu.partnerName || "").trim();
+    const partner = (storedPartnerId ? partnerById.get(storedPartnerId) : null)
+      || (storedPartnerName ? partnerByName.get(storedPartnerName.toLocaleLowerCase("id-ID")) : null);
+    const partnerId = storedPartnerId || String(partner?.id || "").trim();
+    const partnerName = String(partner?.name || storedPartnerName || "Tanpa Mitra").trim() || "Tanpa Mitra";
+    const key = partnerId || `name:${partnerName.toLocaleLowerCase("id-ID")}`;
+    if (!groups.has(key)) groups.set(key, { partnerId, partnerName, items: [] });
+    groups.get(key).items.push(menu);
+  }
+  return [...groups.values()]
+    .map(group => ({
+      ...group,
+      items: group.items.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }))
+    }))
+    .sort((a, b) => a.partnerName.localeCompare(b.partnerName, "id", { sensitivity: "base", numeric: true }));
+}
+
+function buildPartnerGroupedMenusPdf(menuRows, status, dateKey) {
   const pageWidth = 595.28;
   const pageHeight = 841.89;
-  const rowsPerPage = 27;
+  const groups = groupMenusByPartner(menuRows);
   const pages = [];
-  for (let offset = 0; offset < menuRows.length; offset += rowsPerPage) {
-    const pageRows = menuRows.slice(offset, offset + rowsPerPage);
-    const commands = [];
-    // Latar merah KALAP; teks putih dan garis pembatas krem-khaki.
+  let commands = [];
+  let y = 0;
+  const statusLabel = status === "active" ? "MENU AKTIF" : "MENU NONAKTIF";
+
+  const startPage = pageNumber => {
+    commands = [];
+    // Pertahankan identitas PDF KALAP: latar merah, teks putih, garis krem-khaki.
     commands.push("0.878 0 0 rg 0 0 595.28 841.89 re f");
-    commands.push("1 1 1 rg");
-    commands.push("BT /F1 18 Tf 48 790 Td (KALAP - MENU TERSEDIA) Tj ET");
-    commands.push(`0.94 0.92 0.83 rg BT /F1 10 Tf 48 770 Td (Tanggal: ${pdfSafeText(formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" }))}) Tj ET`);
-    commands.push("0.91 0.89 0.79 RG 0.8 w 48 748 m 547 748 l S");
-    // Garis pemisah vertikal antara nama menu dan harga tanpa judul kolom.
-    commands.push("0.91 0.89 0.79 RG 0.55 w 420 738 m 420 105 l S");
-    let y = 724;
-    for (const row of pageRows) {
-      const name = pdfSafeText(row.name).slice(0, 58);
+    commands.push(`1 1 1 rg BT /F2 18 Tf 48 790 Td (KALAP - DAFTAR ${statusLabel}) Tj ET`);
+    commands.push(`0.94 0.92 0.83 rg BT /F1 10 Tf 48 770 Td (Tanggal ekspor: ${pdfSafeText(formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" }))}) Tj ET`);
+    commands.push("0.91 0.89 0.79 RG 0.8 w 48 750 m 547 750 l S");
+    if (pageNumber > 1) commands.push(`0.94 0.92 0.83 rg BT /F1 8 Tf 490 770 Td (Halaman ${pageNumber}) Tj ET`);
+    y = 730;
+  };
+  const finishPage = () => {
+    commands.push(`0.94 0.92 0.83 rg BT /F1 8 Tf 48 30 Td (Halaman ${pages.length + 1}) Tj ET`);
+    pages.push(commands.join("\n"));
+  };
+  const drawPartnerHeading = (group, continuation = false) => {
+    // Judul mitra memisahkan setiap tabel; label kolom Nama Menu/Harga sengaja tidak ditampilkan.
+    commands.push("0.91 0.89 0.79 RG 0.9 w 48 " + (y + 7) + " m 547 " + (y + 7) + " l S");
+    commands.push(`1 1 1 rg BT /F2 12 Tf 52 ${y - 10} Td (${pdfSafeText(group.partnerName + (continuation ? " (lanjutan)" : ""))}) Tj ET`);
+    commands.push(`0.94 0.92 0.83 rg BT /F1 9 Tf 475 ${y - 10} Td (${group.items.length} menu) Tj ET`);
+    y -= 27;
+    commands.push("0.91 0.89 0.79 RG 0.55 w 48 " + (y + 5) + " m 547 " + (y + 5) + " l S");
+    // Garis vertikal dibuat per baris agar tidak memotong tabel mitra lain atau seluruh halaman.
+  };
+
+  startPage(1);
+  for (const group of groups) {
+    // Pastikan satu baris mitra dan setidaknya satu baris menu muat bersama.
+    if (y < 105) {
+      finishPage();
+      startPage(pages.length + 1);
+    }
+    drawPartnerHeading(group, false);
+    for (let index = 0; index < group.items.length; index += 1) {
+      if (y < 62) {
+        finishPage();
+        startPage(pages.length + 1);
+        drawPartnerHeading(group, true);
+      }
+      const row = group.items[index];
+      const name = pdfSafeText(row.name || "Menu tanpa nama").slice(0, 58);
       const price = pdfSafeText(money(row.price));
-      commands.push(`1 1 1 rg BT /F1 10 Tf 52 ${y} Td (${name}) Tj ET`);
-      commands.push(`1 1 1 rg BT /F1 10 Tf 440 ${y} Td (${price}) Tj ET`);
-      commands.push(`0.91 0.89 0.79 RG 0.35 w 48 ${y - 8} m 547 ${y - 8} l S`);
+      commands.push(`1 1 1 rg BT /F1 10 Tf 52 ${y - 10} Td (${name}) Tj ET`);
+      commands.push(`1 1 1 rg BT /F1 10 Tf 440 ${y - 10} Td (${price}) Tj ET`);
+      commands.push(`0.91 0.89 0.79 RG 0.35 w 420 ${y + 4} m 420 ${y - 17} l S`);
+      commands.push(`0.91 0.89 0.79 RG 0.35 w 48 ${y - 17} m 547 ${y - 17} l S`);
       y -= 22;
     }
-    commands.push(`0.94 0.92 0.83 rg BT /F1 8 Tf 48 34 Td (Halaman ${pages.length + 1}) Tj ET`);
-    pages.push(commands.join("\n"));
+    y -= 18;
   }
+  if (pages.length === 0 || commands.length) finishPage();
 
   const objects = [];
   const addObject = value => { objects.push(value); return objects.length; };
   const catalogId = addObject("");
   const pagesId = addObject("");
-  const fontId = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const regularFontId = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const boldFontId = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
   const pageIds = [];
   for (const content of pages) {
     const contentId = addObject(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-    const pageId = addObject(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageWidth.toFixed(2)} ${pageHeight.toFixed(2)}] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+    const pageId = addObject(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageWidth.toFixed(2)} ${pageHeight.toFixed(2)}] /Resources << /Font << /F1 ${regularFontId} 0 R /F2 ${boldFontId} 0 R >> >> /Contents ${contentId} 0 R >>`);
     pageIds.push(pageId);
   }
   objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
@@ -7093,31 +7447,34 @@ function buildAvailableMenusPdf(menuRows, dateKey) {
   return new Blob([pdf], { type: "application/pdf" });
 }
 
-function exportAvailableMenusPdf() {
-  if (profile?.role !== "superadmin") return toast("Ekspor menu harian hanya tersedia untuk Superadmin.", "error");
-  const todayKey = jakartaDateKey(new Date());
-  const availableMenus = store.menus
-    .filter(menu => menu.active !== false && menu.deleted !== true && menuStockForDate(menu, todayKey) > 0)
+function exportMenusByStatusPdf(status) {
+  if (profile?.role !== "superadmin") return toast("Ekspor menu aktif/nonaktif hanya tersedia untuk Superadmin.", "error");
+  if (!['active', 'inactive'].includes(status)) return;
+  const statusLabel = status === "active" ? "aktif" : "nonaktif";
+  const dateKey = jakartaDateKey(new Date());
+  const selectedMenus = store.menus
+    .filter(menu => menu.deleted !== true && (status === "active" ? menu.active !== false : menu.active === false))
     .slice()
-    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
-  if (!availableMenus.length) return toast("Belum ada menu dengan stok tersedia hari ini untuk diekspor.", "info");
+    .sort((a, b) => String(a.partnerName || "").localeCompare(String(b.partnerName || ""), "id", { sensitivity: "base", numeric: true })
+      || String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
+  if (!selectedMenus.length) return toast(`Belum ada menu ${statusLabel} untuk diekspor.`, "info");
   try {
-    const blob = buildAvailableMenusPdf(availableMenus, todayKey);
+    const groups = groupMenusByPartner(selectedMenus);
+    const blob = buildPartnerGroupedMenusPdf(selectedMenus, status, dateKey);
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `KALAP-menu-tersedia-${todayKey}.pdf`;
+    anchor.download = `KALAP-menu-${statusLabel}-${dateKey}.pdf`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`${integer(availableMenus.length)} menu tersedia berhasil diekspor ke PDF.`, "success");
+    toast(`${integer(selectedMenus.length)} menu ${statusLabel} dari ${integer(groups.length)} mitra berhasil diekspor ke PDF.`, "success");
   } catch (error) {
-    console.error("Ekspor PDF menu harian gagal:", error);
-    toast("PDF menu harian gagal dibuat. Silakan coba lagi.", "error");
+    console.error(`Ekspor PDF menu ${statusLabel} gagal:`, error);
+    toast(`PDF menu ${statusLabel} gagal dibuat. Silakan coba lagi.`, "error");
   }
 }
-
 
 function selectLabelMenu(menuId) {
   const menu = store.menus.find(row => row.id === menuId && row.active !== false && row.deleted !== true);
@@ -8082,7 +8439,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.26", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.30", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -8157,8 +8514,6 @@ setInterval(() => {
       if (financeFromDate === previousDay && financeToDate === previousDay) {
         financeFromDate = currentDay;
         financeToDate = currentDay;
-        financeSalesCurrentPage = 1;
-        financeStockCurrentPage = 1;
         if (activePage === "finance") subscribeFinanceRange(currentDay, currentDay);
       }
     }
