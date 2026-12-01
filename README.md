@@ -1,20 +1,22 @@
-# KALAP Management System v2.2.30
+# KALAP Management System v2.2.31
 
-## Revisi v2.2.30 — Ekspor PDF Menu Aktif dan Nonaktif per Mitra
+## Revisi v2.2.31 — Mempertahankan keempat opsi ekspor menu
 
-### Perubahan
+Pada bagian **Semua Menu KALAP** di akun Superadmin, seluruh opsi ekspor tersedia bersamaan:
 
-1. Pada bagian **Semua menu KALAP**, ditambahkan dua tombol ekspor PDF terpisah: **Ekspor Menu Aktif (PDF)** dan **Ekspor Menu Nonaktif (PDF)**.
-2. Ekspor menu aktif hanya mengambil menu yang `active` bukan `false`, dan ekspor menu nonaktif hanya mengambil menu dengan `active === false`. Menu yang sudah dihapus (`deleted === true`) tidak disertakan.
-3. Setiap PDF mengelompokkan menu berdasarkan mitra. Nama mitra menjadi judul tabel, lalu semua menu mitra yang sesuai status dimasukkan ke dalam tabel yang sama.
-4. Setiap baris tabel menampilkan nama menu dan harga. Garis pemisah krem-khaki dan desain latar merah dengan teks putih tetap dipertahankan.
-5. Pengelompokan mengutamakan `partnerId` dan menggunakan `partnerName` untuk kompatibilitas dengan data menu lama yang belum memiliki `partnerId`.
-6. Pada katalog Superadmin, tombol ekspor CSV dan PDF menu tersedia hari ini diganti dengan tepat dua tombol PDF berdasarkan status aktif/nonaktif. Ekspor CSV pada halaman pemantauan stok SPV tetap dipertahankan.
+1. **Ekspor Semua Menu (CSV)** — mengekspor seluruh menu yang belum dihapus, baik berstatus aktif maupun nonaktif, beserta mitra, harga, ID QR, dan status.
+2. **Ekspor Menu Tersedia Hari Ini (PDF)** — fitur real-time yang dipertahankan dari versi sebelumnya. Hanya menu aktif yang memiliki stok tersedia lebih dari nol pada tanggal Jakarta hari ini yang dimasukkan.
+3. **Ekspor Menu Aktif (PDF)** — hanya menu aktif, dikelompokkan ke dalam tabel terpisah per mitra.
+4. **Ekspor Menu Nonaktif (PDF)** — hanya menu nonaktif, dikelompokkan ke dalam tabel terpisah per mitra.
 
-### Berkas dan pemasangan
+Ekspor PDF menu aktif/nonaktif tetap menggunakan format KALAP dengan latar merah, teks putih, dan garis krem-khaki. CSV berisi semua menu (aktif dan nonaktif), bukan hanya menu yang sedang tampil atau terfilter pada tabel.
 
-- `index.html`: aplikasi KALAP v2.2.30.
-- `service-worker.js`: cache shell v2.2.30.
-- `firestore.rules`, `firestore.indexes.json`, dan `manifest.webmanifest` dipertahankan dari paket v2.2.29.
+Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
-Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules atau skema Firestore.
+## Berkas dan pemasangan
+
+- `index.html`: aplikasi KALAP v2.2.31.
+- `service-worker.js`: cache shell v2.2.31 agar file baru dimuat.
+- `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
+
+Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.
