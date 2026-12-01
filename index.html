@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.24">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.26">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.24">
-  <title>KALAP Management System v2.2.25</title>
+  <meta name="application-version" content="2.2.26">
+  <title>KALAP Management System v2.2.26</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1217,7 +1217,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.25</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.26</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -4132,13 +4132,9 @@ function subscribeDailyClosingHistory() {
   if (!["superadmin", "spv"].includes(profile?.role)) return;
   pageScopedUnsubscribers.push(onSnapshot(query(collection(db, "dailyClosings"), orderBy("closedAt", "desc"), limit(120)), snap => {
     store.dailyClosings = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    const nextDateKey = store.dailyClosings.some(item => item.id === selectedClosingDateKey)
-      ? selectedClosingDateKey
-      : store.dailyClosings[0]?.id || jakartaDateKey(new Date());
-    if (!closingSummariesUnsubscriber || nextDateKey !== selectedClosingDateKey) {
-      selectedClosingDateKey = nextDateKey;
-      subscribeClosingSummaries(selectedClosingDateKey);
-    }
+    // Tanggal pilihan tetap mengikuti tanggal Jakarta hari ini saat halaman dibuka.
+    // Jangan otomatis menggantinya dengan closing terakhir dari hari sebelumnya.
+    if (!closingSummariesUnsubscriber) subscribeClosingSummaries(selectedClosingDateKey);
     renderIfPage("closing", "dashboard");
   }, onDataError));
 }
@@ -4674,6 +4670,11 @@ function showPage(page) {
   if (page === "partnerSticker" && profile?.role !== "partner") return toast("Pengajuan cetak stiker hanya tersedia untuk akun Mitra.", "error");
   if (page === activePage) { renderPage(); return; }
   stopPageSubscriptions();
+  if (page === "closing") {
+    selectedClosingDateKey = jakartaDateKey(new Date());
+    closingSearchQuery = "";
+    closingSummaryPage = 1;
+  }
   const currentMonth = jakartaMonthKey(new Date());
   if (["spv", "cashier", "partner"].includes(profile?.role) && currentMonth !== monthKey) monthKey = currentMonth;
   if (page === "partnerSales" && profile?.role === "partner" && stockDailyDateKey !== jakartaDateKey(new Date())) {
@@ -5111,16 +5112,17 @@ function renderPosPage() {
     ? `${integer(transactionRows.length)} transaksi cocok dengan pencarian`
     : "Lima transaksi terbaru hari ini · ketik untuk mencari riwayat lainnya";
   return `${pageHeading("POS Kasir", "", `<span class="status success">● Sistem siap</span>`)}
-    <section class="panel" style="margin-bottom:15px">${panelHeader("Pencarian transaksi POS", transactionSubtitle)}<div class="table-toolbar"><input id="pos-transaction-search" type="search" value="${escapeHtml(posTransactionSearchQuery)}" placeholder="Cari nama menu, kode transaksi, nama mitra, atau kasir..." aria-label="Cari transaksi berdasarkan menu, kode transaksi, mitra, atau kasir"></div><div id="pos-transaction-results">${renderTransactionTable(transactionRows, true)}</div></section>
     <div class="pos-layout"><section class="panel">${panelHeader("Daftar menu", `${integer(availableMenus.length)} menu aktif`, `<span class="muted" style="font-size:10px">Klik menu untuk menambahkan</span>`)}
       <div class="pos-searchbar"><input id="pos-menu-search" type="search" value="${escapeHtml(posSearchQuery)}" placeholder="Cari nama menu atau scan QR/barcode..." autocomplete="off" aria-label="Cari atau scan menu"></div>
       <div id="pos-menu-results"></div><div id="pos-menu-pagination" class="pos-pagination"></div>
-    </section><aside class="panel cart-panel">${panelHeader("Pesanan", `${cartItems.length} jenis menu dalam keranjang`)}<div class="cart-items">${cartItems.length ? cartItems.map(item => `<div class="cart-item"><div><div class="cart-item-name">${escapeHtml(item.name)}</div><div class="cart-item-price">${money(item.price)} / item</div></div><div class="qty-control"><button data-cart-dec="${item.menuId}" aria-label="Kurangi">−</button><strong>${item.qty}</strong><button data-cart-inc="${item.menuId}" aria-label="Tambah">＋</button></div></div>`).join("") : `<div class="cart-empty">Keranjang masih kosong.<br>Pilih menu di sebelah kiri.</div>`}</div><div class="cart-total"><span>Total pembayaran</span><strong>${money(total)}</strong></div><button class="btn btn-primary" id="checkout-btn" ${cartItems.length ? "" : "disabled"}>Bayar</button><button class="btn btn-light" id="clear-cart-btn" ${cartItems.length ? "" : "disabled"}>Kosongkan keranjang</button></aside></div>`;
+    </section><aside class="panel cart-panel">${panelHeader("Pesanan", `${cartItems.length} jenis menu dalam keranjang`)}<div class="cart-items">${cartItems.length ? cartItems.map(item => `<div class="cart-item"><div><div class="cart-item-name">${escapeHtml(item.name)}</div><div class="cart-item-price">${money(item.price)} / item</div></div><div class="qty-control"><button data-cart-dec="${item.menuId}" aria-label="Kurangi">−</button><strong>${item.qty}</strong><button data-cart-inc="${item.menuId}" aria-label="Tambah">＋</button></div></div>`).join("") : `<div class="cart-empty">Keranjang masih kosong.<br>Pilih menu di sebelah kiri.</div>`}</div><div class="cart-total"><span>Total pembayaran</span><strong>${money(total)}</strong></div><button class="btn btn-primary" id="checkout-btn" ${cartItems.length ? "" : "disabled"}>Bayar</button><button class="btn btn-light" id="clear-cart-btn" ${cartItems.length ? "" : "disabled"}>Kosongkan keranjang</button></aside></div>
+    <section class="panel" style="margin-top:15px">${panelHeader("Pencarian transaksi POS", transactionSubtitle)}<div class="table-toolbar"><input id="pos-transaction-search" type="search" value="${escapeHtml(posTransactionSearchQuery)}" placeholder="Cari nama menu, kode transaksi, nama mitra, atau kasir..." aria-label="Cari transaksi berdasarkan menu, kode transaksi, mitra, atau kasir"></div><div id="pos-transaction-results">${renderTransactionTable(transactionRows, true)}</div></section>`;
 }
 function filteredPosMenus() {
   const queryText = posSearchQuery.trim().toLowerCase();
   return store.menus.filter(menu => menu.active !== false && menu.deleted !== true).filter(menu => !queryText ||
-    [menu.name, menu.partnerName, menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(value => String(value || "").toLowerCase().includes(queryText)));
+    [menu.name, menu.partnerName, menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(value => String(value || "").toLowerCase().includes(queryText)))
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
 }
 
 function drawPosMenuResults() {
@@ -5383,25 +5385,27 @@ function renderFinancePage() {
 function renderClosingPage() {
   const closedDays=store.dailyClosings.filter(row=>row.status==="closed");
   const today=jakartaDateKey(new Date());
-  const todayHeader = store.dailyClosings.find(row=>row.id===today);
-  const todayClosed = todayHeader?.status === "closed";
-  const todayClosing = todayHeader?.status === "closing";
-  const todayReopening = todayHeader?.status === "reopening";
-  const canCancelTodayClosing = profile?.role === "superadmin" && (todayClosed || todayReopening);
+  const selectedHeader=store.dailyClosings.find(row=>row.id===selectedClosingDateKey);
+  const selectedStatus=String(selectedHeader?.status || "");
+  const selectedDateIsToday=selectedClosingDateKey===today;
+  const canCancelSelectedClosing = profile?.role === "superadmin" && ["closed", "reopening"].includes(selectedStatus);
   const historyFiltered=closedDays.filter(row=>{const q=closingHistorySearchQuery.trim().toLowerCase();return !q||[row.id,row.closedByName].some(value=>String(value||"").toLowerCase().includes(q));});
   const historyPages=Math.max(1,Math.ceil(historyFiltered.length/closingPageSize));closingHistoryPage=Math.min(closingHistoryPage,historyPages);
   const historyRows=historyFiltered.slice((closingHistoryPage-1)*closingPageSize,closingHistoryPage*closingPageSize);
   const summaries=store.closingSummaries.filter(row=>row.status === "closed").filter(row=>{const q=closingSearchQuery.trim().toLowerCase();return !q||[row.partnerName,row.disposition,...(row.items||[]).map(item=>item.menuName)].some(value=>String(value||"").toLowerCase().includes(q));});
   const summaryPages=Math.max(1,Math.ceil(summaries.length/closingPageSize));closingSummaryPage=Math.min(closingSummaryPage,summaryPages);
   const visibleSummaries=summaries.slice((closingSummaryPage-1)*closingPageSize,closingSummaryPage*closingPageSize);
-  const selectedHeader=closedDays.find(row=>row.id===selectedClosingDateKey);
-  const closeAction = todayClosed
-    ? `<span class="status success">Closing hari ini selesai</span>${canCancelTodayClosing ? `<button class="btn btn-danger" id="reopen-day-btn">Batalkan Closing</button>` : ""}`
-    : todayReopening
-      ? `<span class="status pending">Pembatalan closing belum selesai</span>${canCancelTodayClosing ? `<button class="btn btn-primary" id="reopen-day-btn">Lanjutkan Pembatalan</button>` : ""}`
-      : todayClosing
+  const closeAction = selectedStatus === "closed"
+    ? `<span class="status success">Closing tanggal ini selesai</span>${canCancelSelectedClosing ? `<button class="btn btn-danger" id="reopen-day-btn">Batalkan Closing</button>` : ""}`
+    : selectedStatus === "reopening"
+      ? `<span class="status pending">Pembatalan closing belum selesai</span>${canCancelSelectedClosing ? `<button class="btn btn-primary" id="reopen-day-btn">Lanjutkan Pembatalan</button>` : ""}`
+      : selectedStatus === "closing"
         ? `<span class="status pending">Closing sedang diproses…</span>`
-        : `<button class="btn btn-primary" id="close-day-btn">Tutup penjualan hari ini</button>`;
+        : selectedStatus === "reopened"
+          ? `<span class="status neutral">Closing tanggal ini sudah dibatalkan</span>${selectedDateIsToday ? `<button class="btn btn-primary" id="close-day-btn">Tutup ulang penjualan hari ini</button>` : ""}`
+          : selectedDateIsToday
+            ? `<button class="btn btn-primary" id="close-day-btn">Tutup penjualan hari ini</button>`
+            : `<span class="status neutral">Belum ada closing pada tanggal ini</span>`;
   const selectedDateText=formatDate(dateFromKey(selectedClosingDateKey),{day:"numeric",month:"long",year:"numeric"});
   const payments=selectedHeader?.paymentBreakdown||{cash:0,qris:0,transfer:0,kalap_operational:0};
   const operationalItems=selectedHeader?.operationalItems||[];
@@ -6344,20 +6348,49 @@ async function choosePartnerDisposition(disposition, button) {
 
 async function reopenBusinessDay(button) {
   requireRole("superadmin");
-  const dateKey = jakartaDateKey(new Date());
+  const dateKey = selectedClosingDateKey || jakartaDateKey(new Date());
+  const currentDayKey = jakartaDateKey(new Date());
+  const isHistoricalClosing = dateKey !== currentDayKey;
   const headerRef = doc(db, "dailyClosings", dateKey);
   const actorName = profile.displayName || profile.email || "Superadmin";
   let restoreStarted = false;
   try {
     const initial = await getDocFromServer(headerRef);
-    if (!initial.exists()) return toast("Data closing hari ini tidak ditemukan.", "error");
+    if (!initial.exists()) return toast("Data closing pada tanggal yang dipilih tidak ditemukan.", "error");
     const initialStatus = String(initial.data().status || "");
-    if (initialStatus === "reopened") return toast("Closing hari ini sudah dibatalkan. Transaksi baru sudah dapat dimasukkan.", "success");
+    if (initialStatus === "reopened") return toast("Closing pada tanggal ini sudah dibatalkan.", "success");
     if (!['closed', 'reopening'].includes(initialStatus)) {
       return toast(initialStatus === "closing" ? "Closing masih sedang diproses. Tunggu sampai selesai." : "Hanya closing yang sudah selesai yang dapat dibatalkan.", "error");
     }
+    if (isHistoricalClosing) {
+      const ok = await kalapConfirm(
+        `Batalkan status closing untuk ${formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" })}?\n\nKarena tanggal ini sudah berlalu, stok dan transaksi hari berjalan tidak akan diubah. Ringkasan closing historis tetap disimpan sebagai arsip.`,
+        { title: "Batalkan closing tanggal sebelumnya", confirmText: "Ya, batalkan closing", danger: true }
+      );
+      if (!ok) return;
+      setBusy(button, true, "Membatalkan closing...");
+      await runTransaction(db, async tx => {
+        const current = await tx.get(headerRef);
+        if (!current.exists()) throw new Error("Data closing tidak ditemukan.");
+        const status = String(current.data().status || "");
+        if (status === "reopened") return;
+        if (!["closed", "reopening"].includes(status)) throw new Error("Status closing tidak dapat dibatalkan.");
+        tx.update(headerRef, {
+          status: "reopened",
+          reopenedAt: serverTimestamp(),
+          reopenedByUid: profile.uid,
+          reopenedByName: actorName,
+          historicalCancelOnly: true,
+          updatedAt: serverTimestamp()
+        });
+      });
+      subscribeClosingSummaries(dateKey);
+      toast(`Status closing ${dateKey} berhasil dibatalkan. Stok hari berjalan tetap aman.`, "success");
+      renderPage();
+      return;
+    }
     const ok = await kalapConfirm(
-      `Batalkan closing untuk ${formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" })}?\n\nSaldo stok Mitra akan dikembalikan seperti tepat sebelum closing. Kunci transaksi hari ini dibuka kembali sehingga transaksi tambahan, input stok, dan pengajuan Mitra dapat dilakukan. Transaksi dan riwayat yang sudah ada tidak dihapus. Setelah selesai, kamu bisa melakukan closing lagi.`,
+      `Batalkan closing untuk ${formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" })}?\n\nSaldo stok Mitra akan dikembalikan seperti tepat sebelum closing. Kunci transaksi pada tanggal tersebut dibuka kembali sehingga transaksi tambahan, input stok, dan pengajuan Mitra dapat dilakukan. Transaksi dan riwayat yang sudah ada tidak dihapus. Setelah selesai, kamu bisa melakukan closing lagi.`,
       { title: "Batalkan closing harian", confirmText: "Ya, batalkan closing", danger: true }
     );
     if (!ok) return;
@@ -6489,7 +6522,7 @@ async function reopenBusinessDay(button) {
     closingHistoryPage = 1;
     closingSummaryPage = 1;
     subscribeClosingSummaries(dateKey);
-    toast(`Closing dibatalkan. ${integer(restoreRows.length)} saldo menu dipulihkan dan transaksi hari ini sudah dibuka kembali.`, "success");
+    toast(`Closing ${dateKey} dibatalkan. ${integer(restoreRows.length)} saldo menu dipulihkan dan tanggal tersebut sudah dibuka kembali.`, "success");
     renderPage();
   } catch (error) {
     console.error("Reopen daily closing failed", error);
@@ -7010,22 +7043,24 @@ function buildAvailableMenusPdf(menuRows, dateKey) {
   for (let offset = 0; offset < menuRows.length; offset += rowsPerPage) {
     const pageRows = menuRows.slice(offset, offset + rowsPerPage);
     const commands = [];
+    // Latar merah KALAP; teks putih dan garis pembatas krem-khaki.
+    commands.push("0.878 0 0 rg 0 0 595.28 841.89 re f");
+    commands.push("1 1 1 rg");
     commands.push("BT /F1 18 Tf 48 790 Td (KALAP - MENU TERSEDIA) Tj ET");
-    commands.push(`BT /F1 10 Tf 48 770 Td (Tanggal: ${pdfSafeText(formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" }))}) Tj ET`);
-    commands.push("0.75 w 48 748 m 547 748 l S");
-    commands.push("BT /F1 11 Tf 52 727 Td (Nama menu) Tj ET");
-    commands.push("BT /F1 11 Tf 440 727 Td (Harga) Tj ET");
-    commands.push("0.5 w 48 716 m 547 716 l S");
-    let y = 695;
+    commands.push(`0.94 0.92 0.83 rg BT /F1 10 Tf 48 770 Td (Tanggal: ${pdfSafeText(formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" }))}) Tj ET`);
+    commands.push("0.91 0.89 0.79 RG 0.8 w 48 748 m 547 748 l S");
+    // Garis pemisah vertikal antara nama menu dan harga tanpa judul kolom.
+    commands.push("0.91 0.89 0.79 RG 0.55 w 420 738 m 420 105 l S");
+    let y = 724;
     for (const row of pageRows) {
       const name = pdfSafeText(row.name).slice(0, 58);
       const price = pdfSafeText(money(row.price));
-      commands.push(`BT /F1 10 Tf 52 ${y} Td (${name}) Tj ET`);
-      commands.push(`BT /F1 10 Tf 440 ${y} Td (${price}) Tj ET`);
-      commands.push(`0.25 w 48 ${y - 8} m 547 ${y - 8} l S`);
+      commands.push(`1 1 1 rg BT /F1 10 Tf 52 ${y} Td (${name}) Tj ET`);
+      commands.push(`1 1 1 rg BT /F1 10 Tf 440 ${y} Td (${price}) Tj ET`);
+      commands.push(`0.91 0.89 0.79 RG 0.35 w 48 ${y - 8} m 547 ${y - 8} l S`);
       y -= 22;
     }
-    commands.push(`BT /F1 8 Tf 48 34 Td (Halaman ${pages.length + 1}) Tj ET`);
+    commands.push(`0.94 0.92 0.83 rg BT /F1 8 Tf 48 34 Td (Halaman ${pages.length + 1}) Tj ET`);
     pages.push(commands.join("\n"));
   }
 
@@ -7064,7 +7099,7 @@ function exportAvailableMenusPdf() {
   const availableMenus = store.menus
     .filter(menu => menu.active !== false && menu.deleted !== true && menuStockForDate(menu, todayKey) > 0)
     .slice()
-    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
   if (!availableMenus.length) return toast("Belum ada menu dengan stok tersedia hari ini untuk diekspor.", "info");
   try {
     const blob = buildAvailableMenusPdf(availableMenus, todayKey);
@@ -8047,7 +8082,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.24", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.26", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -8145,6 +8180,12 @@ setInterval(() => {
     if (profile && currentMonth !== monthKey) {
       monthKey = currentMonth;
       if (["transactions", "partnerHome", "partnerSales"].includes(activePage)) subscribeMonthData(currentMonth);
+    }
+    if (profile && activePage === "closing") {
+      selectedClosingDateKey = currentDay;
+      closingSearchQuery = "";
+      closingSummaryPage = 1;
+      subscribeClosingSummaries(currentDay);
     }
     if (profile && ["dashboard", "transactions", "partnerHome", "partnerMenu", "closing", "pos", "requests", "partners", "stock"].includes(activePage)) renderPage();
   }
