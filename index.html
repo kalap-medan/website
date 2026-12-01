@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest?v=2.2.24">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
   <meta name="application-version" content="2.2.24">
-  <title>KALAP Management System v2.2.24</title>
+  <title>KALAP Management System v2.2.25</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1217,7 +1217,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.24</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.25</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1313,6 +1313,11 @@ let profile = null;
 let activePage = "dashboard";
 let monthKey = jakartaMonthKey(new Date());
 let historyDate = jakartaDateKey(new Date());
+let historySearchQuery = "";
+let historyCurrentPage = 1;
+const historyPageSize = 10;
+let lastPartnerStickerStatusSignature = "";
+let dashboardRenderFrameQueued = false;
 let dashboardFrom = (() => { const d = new Date(); d.setDate(d.getDate() - 29); return jakartaDateKey(d); })();
 let dashboardTo = jakartaDateKey(new Date());
 let dashboardDateKey = jakartaDateKey(new Date());
@@ -1655,6 +1660,31 @@ function toast(message, type = "") {
   setTimeout(() => item.remove(), 4200);
 }
 
+
+function kalapAlert(message, title = "Informasi") {
+  const root = $("#modal-root");
+  if (!root) return;
+  const previousFocus = document.activeElement;
+  root.innerHTML = `<div class="modal-backdrop kalap-confirm-backdrop" data-kalap-alert-backdrop>
+    <section class="modal kalap-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="kalap-alert-title" aria-describedby="kalap-alert-message">
+      <div class="kalap-dialog-brand"><span class="kalap-dialog-mark">K.</span><span class="kalap-dialog-brand-copy"><strong>KALAP</strong><small>MANAGEMENT SYSTEM</small></span></div>
+      <h2 class="kalap-confirm-title" id="kalap-alert-title"></h2>
+      <p class="kalap-confirm-message" id="kalap-alert-message"></p>
+      <div class="kalap-confirm-actions"><button type="button" class="btn btn-primary" data-kalap-alert-ok>Mengerti</button></div>
+    </section>
+  </div>`;
+  $("#kalap-alert-title", root).textContent = String(title || "Informasi");
+  $("#kalap-alert-message", root).textContent = String(message || "");
+  const finish = () => {
+    root.innerHTML = "";
+    if (previousFocus && typeof previousFocus.focus === "function") previousFocus.focus();
+  };
+  $("[data-kalap-alert-ok]", root).addEventListener("click", finish);
+  $("[data-kalap-alert-backdrop]", root).addEventListener("click", event => {
+    if (event.target === event.currentTarget) finish();
+  });
+  $("[data-kalap-alert-ok]", root).focus();
+}
 
 // Dialog konfirmasi bermerek KALAP, menggantikan dialog konfirmasi bawaan browser.
 function kalapConfirm(message, options = {}) {
@@ -2716,9 +2746,25 @@ async function callApi(name, payload = {}) {
           : "Jumlah stok melebihi batas angka yang aman.");
       }
       const createdAt = serverTimestamp();
+      const manualStockInputDates = !requestId
+        ? [...new Set([
+            ...(Array.isArray(menu.manualStockInputDates)
+              ? menu.manualStockInputDates.filter(value => /^\d{4}-\d{2}-\d{2}$/.test(String(value)) && String(value) >= todayKey)
+              : []),
+            businessDate
+          ])].sort()
+        : null;
       if (!isFutureSchedule) {
         stockPhase = "memperbarui saldo menu untuk penerimaan pengajuan";
-        tx.update(menuRef, { stock: stockAfter, ...(isPartnerStockMenu(menu) ? { stockBusinessDate: businessDate } : {}), updatedAt: createdAt, lastMovementId: movementRef.id });
+        tx.update(menuRef, {
+          stock: stockAfter,
+          ...(isPartnerStockMenu(menu) ? { stockBusinessDate: businessDate } : {}),
+          ...(manualStockInputDates ? { manualStockInputDates } : {}),
+          updatedAt: createdAt, lastMovementId: movementRef.id
+        });
+      } else if (manualStockInputDates) {
+        // Simpan penanda jadwal manual tanpa mengubah saldo sebelum tanggal target.
+        tx.update(menuRef, { manualStockInputDates });
       }
       stockPhase = "membuat catatan pergerakan penerimaan stok";
       tx.set(movementRef, {
@@ -2892,6 +2938,23 @@ async function callApi(name, payload = {}) {
       if (!menuSnap.exists()) throw new Error("Menu tidak ditemukan.");
       const menu = menuSnap.data();
       if (menu.partnerId !== partnerId || menu.active === false) throw new Error("Anda hanya dapat mengajukan stok untuk menu aktif milik sendiri.");
+      const manualStockInputDates = Array.isArray(menu.manualStockInputDates) ? menu.manualStockInputDates.map(String) : [];
+      let teamManualStockAlreadyEntered = manualStockInputDates.includes(businessDate);
+      const lastMovementId = String(menu.lastMovementId || "").trim();
+      if (!teamManualStockAlreadyEntered && lastMovementId) {
+        const lastMovementSnap = await tx.get(doc(db, "stockMovements", lastMovementId));
+        if (lastMovementSnap.exists()) {
+          const lastMovement = lastMovementSnap.data();
+          teamManualStockAlreadyEntered = lastMovement.source === "manual"
+            && lastMovement.type === "in"
+            && !lastMovement.voided
+            && !lastMovement.hiddenFromDaily
+            && movementBusinessDate(lastMovement) === businessDate;
+        }
+      }
+      if (teamManualStockAlreadyEntered) {
+        throw new Error("STOK_SUDAH_DIINPUT_TIM: Stok untuk menu ini sudah diinput oleh tim hari ini. Pengajuan Mitra tidak dibuat agar tidak terjadi stok ganda.");
+      }
       const partnerName = profile.partnerName || menu.partnerName || "Mitra";
       if (lockSnap.exists()) {
         const existingRequestId = String(lockSnap.data().requestId || "");
@@ -3850,6 +3913,9 @@ async function startApp() {
     profile = { uid: currentUser.uid, ...userData };
     monthKey = jakartaMonthKey(new Date());
     historyDate = jakartaDateKey(new Date());
+    historySearchQuery = "";
+    historyCurrentPage = 1;
+    lastPartnerStickerStatusSignature = "";
     dashboardDateKey = historyDate;
     financeFromDate = historyDate;
     financeToDate = historyDate;
@@ -3944,7 +4010,7 @@ function subscribeTodayClosing(dateKey = jakartaDateKey(new Date())) {
   if (!profile || !dateKey || !["superadmin", "spv", "cashier"].includes(profile.role)) return;
   todayClosingUnsubscriber = onSnapshot(doc(db, "dailyClosings", dateKey), snap => {
     store.todayClosing = snap.exists() ? { id: snap.id, ...snap.data() } : null;
-    renderIfPage("dashboard", "pos", "stock", "partnerHome", "partnerMenu", "requests");
+    renderIfPage("pos", "stock", "partnerHome", "partnerMenu", "requests");
   }, onDataError);
 }
 
@@ -4184,7 +4250,7 @@ function startSubscriptions() {
       store.pendingStockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
       pendingStockRequestsLoaded = true;
       updateRequestNavBadge();
-      renderIfPage("dashboard", "requests");
+      if (activePage === "requests" || (role === "spv" && activePage === "dashboard")) renderPage();
       if (activePage === "requests") {
         expireStaleStockRequestsForDate(jakartaDateKey(new Date()), store.pendingStockRequests)
           .catch(error => console.warn("Pembaruan pengajuan kedaluwarsa gagal:", error));
@@ -4201,13 +4267,37 @@ function startSubscriptions() {
   startPageSubscriptions(activePage);
 }
 
-function subscribeMergedDocumentQueries(queries, onRows) {
-  const rowsByQuery = queries.map(() => []);
+function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots = false) {
+  const rowsByQuery = queries.map(() => waitForInitialSnapshots ? null : []);
+  const firstSnapshotSeen = queries.map(() => false);
+  const serverSnapshotSeen = queries.map(() => false);
+  let initialPhase = "waiting";
+  const emitMergedRows = () => {
+    const merged = new Map();
+    rowsByQuery.forEach(rows => (rows || []).forEach(row => merged.set(row.id, row)));
+    onRows([...merged.values()]);
+  };
   const unsubscribers = queries.map((source, index) => onSnapshot(source, snap => {
     rowsByQuery[index] = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    const merged = new Map();
-    rowsByQuery.forEach(rows => rows.forEach(row => merged.set(row.id, row)));
-    onRows([...merged.values()]);
+    firstSnapshotSeen[index] = true;
+    if (snap.metadata?.fromCache !== true) serverSnapshotSeen[index] = true;
+    if (!waitForInitialSnapshots) {
+      emitMergedRows();
+      return;
+    }
+    const allFirstSnapshotsSeen = firstSnapshotSeen.every(Boolean);
+    const allServerSnapshotsSeen = serverSnapshotSeen.every(Boolean);
+    // Tampilkan cache gabungan sekali, lalu sinkronisasi server sekali setelah
+    // semua query awal valid. Snapshot realtime selanjutnya tetap diproses.
+    if (initialPhase === "waiting" && allFirstSnapshotsSeen) {
+      emitMergedRows();
+      initialPhase = allServerSnapshotsSeen ? "server" : "cache";
+    } else if (initialPhase === "cache" && allServerSnapshotsSeen) {
+      emitMergedRows();
+      initialPhase = "server";
+    } else if (initialPhase === "server") {
+      emitMergedRows();
+    }
   }, onDataError));
   return () => unsubscribers.forEach(unsubscribe => { try { unsubscribe(); } catch (_) {} });
 }
@@ -4307,12 +4397,32 @@ function normalizeDateRange(fromKey, toKey) {
   if (days > 366) throw new Error("Rentang dashboard maksimal 366 hari agar pemuatan tetap ringan.");
   return { from, to, start: dateFromKey(from), end: new Date(dateFromKey(to).getTime() + 86400000) };
 }
+function scheduleDashboardRender() {
+  if (dashboardRenderFrameQueued) return;
+  dashboardRenderFrameQueued = true;
+  requestAnimationFrame(() => {
+    dashboardRenderFrameQueued = false;
+    renderIfPage("dashboard");
+  });
+}
+
 function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
   safeUnsubscribe(dashboardUnsubscribers);
   let range;
   try { range = normalizeDateRange(fromKey, toKey); }
   catch (error) { toast(error.message, "error"); return; }
   dashboardFrom = range.from; dashboardTo = range.to;
+  const needsDashboardCashflows = profile?.role === "spv";
+  const initialSources = new Set(["transactions", "movements", ...(needsDashboardCashflows ? ["cashflows"] : [])]);
+  let initialDashboardReady = false;
+  const notifyDashboardDataChanged = source => {
+    if (!initialDashboardReady) {
+      initialSources.delete(source);
+      if (initialSources.size) return;
+      initialDashboardReady = true;
+    }
+    scheduleDashboardRender();
+  };
   const startTs = Timestamp.fromDate(range.start);
   const endTs = Timestamp.fromDate(range.end);
   const build = name => query(collection(db, name), where("createdAt", ">=", startTs), where("createdAt", "<", endTs), orderBy("createdAt", "asc"), limit(10000));
@@ -4321,7 +4431,7 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
     if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
       store.dashboardTodayTransactions = store.dashboardTransactions.filter(row => transactionBusinessDate(row) === dashboardDateKey);
     }
-    renderIfPage("dashboard");
+    notifyDashboardDataChanged("transactions");
   }, onDataError));
   const movementByBusinessDate = query(collection(db, "stockMovements"),
     where("businessDate", ">=", range.from),
@@ -4332,13 +4442,17 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
       if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
         store.dashboardTodayMovements = rows.filter(row => movementBusinessDate(row) === dashboardDateKey);
       }
-      renderIfPage("dashboard");
-    }
+      notifyDashboardDataChanged("movements");
+    }, true
   ));
-  dashboardUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
-    store.dashboardCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    renderIfPage("dashboard");
-  }, onDataError));
+  if (needsDashboardCashflows) {
+    dashboardUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
+      store.dashboardCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      notifyDashboardDataChanged("cashflows");
+    }, onDataError));
+  } else {
+    store.dashboardCashflows = [];
+  }
   if (profile?.role === "superadmin") {
     if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
       safeUnsubscribe(dashboardTodayUnsubscribers);
@@ -4363,17 +4477,27 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
   const build = name => query(collection(db, name),
     where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
     orderBy("createdAt", "asc"), limit(10000));
+  let initialTodaySources = 2;
+  let initialTodayReady = false;
+  const notifyTodayChanged = () => {
+    if (!initialTodayReady) {
+      initialTodaySources -= 1;
+      if (initialTodaySources > 0) return;
+      initialTodayReady = true;
+    }
+    scheduleDashboardRender();
+  };
   dashboardTodayUnsubscribers.push(onSnapshot(build("transactions"), snap => {
     store.dashboardTodayTransactions = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    renderIfPage("dashboard");
+    notifyTodayChanged();
   }, onDataError));
   const movementsByBusinessDate = query(collection(db, "stockMovements"),
     where("businessDate", "==", dashboardDateKey), limit(10000));
   dashboardTodayUnsubscribers.push(subscribeMergedDocumentQueries(
     [build("stockMovements"), movementsByBusinessDate], rows => {
       store.dashboardTodayMovements = rows;
-      renderIfPage("dashboard");
-    }
+      notifyTodayChanged();
+    }, true
   ));
 }
 
@@ -4927,21 +5051,43 @@ function renderDailyMovementTable(movements) {
   const rows = [...grouped.values()].sort((a,b)=>a.name.localeCompare(b.name));
   return `<div class="table-wrap"><table><thead><tr><th>Menu</th><th>Mitra</th><th>Barang masuk</th><th>Terjual</th><th>Stok kembali</th><th>Sisa setelah catatan terakhir</th></tr></thead><tbody>${rows.map(row=>`<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${escapeHtml(row.partner)}</td><td>${integer(row.incoming)}</td><td>${integer(row.sold)}</td><td>${integer(row.returned)}</td><td><strong>${integer(row.last.stockAfter)}</strong></td></tr>`).join("")||`<tr><td colspan="6" class="table-empty">Belum ada pergerakan stok hari ini.</td></tr>`}</tbody></table></div>`;
 }
+function buildHistoryTableView(items) {
+  const queryText = historySearchQuery.trim().toLowerCase();
+  const filtered = items.filter(tx => {
+    if (!queryText) return true;
+    const itemFields = (tx.items || []).flatMap(item => [item.name, item.partnerName, item.partnerId]);
+    const fields = [tx.transactionCode, tx.id, tx.cashierName, tx.partnerName, ...itemFields];
+    return fields.some(value => String(value || "").toLowerCase().includes(queryText));
+  });
+  const pages = Math.max(1, Math.ceil(filtered.length / historyPageSize));
+  historyCurrentPage = Math.min(Math.max(1, historyCurrentPage), pages);
+  const start = (historyCurrentPage - 1) * historyPageSize;
+  const visible = filtered.slice(start, start + historyPageSize);
+  const pageNumbers = pages <= 7 ? Array.from({ length: pages }, (_, index) => index + 1)
+    : [...new Set([1, Math.max(2, historyCurrentPage - 1), historyCurrentPage, Math.min(pages - 1, historyCurrentPage + 1), pages])].sort((a, b) => a - b);
+  const numberedButtons = pageNumbers.map((page, index) => `${index && page - pageNumbers[index - 1] > 1 ? '<span class="page-ellipsis">…</span>' : ""}<button type="button" class="${page === historyCurrentPage ? "active-page" : ""}" data-history-page-number="${page}" aria-current="${page === historyCurrentPage ? "page" : "false"}">${page}</button>`).join("");
+  const searchHtml = `<div class="table-toolbar"><input id="history-search" type="search" value="${escapeHtml(historySearchQuery)}" placeholder="Cari kode transaksi, nama menu, mitra, atau kasir..." aria-label="Cari transaksi berdasarkan kode, menu, mitra, atau kasir"></div>`;
+  const paginationHtml = `<div class="pagination-row"><span class="helper-text">${filtered.length ? `Menampilkan ${start + 1}–${Math.min(start + historyPageSize, filtered.length)} dari ${integer(filtered.length)} transaksi` : "0 transaksi ditemukan"} · Halaman ${historyCurrentPage} dari ${pages} · ${historyPageSize} per halaman</span><div class="page-buttons"><button type="button" data-history-page="prev" ${historyCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-history-page="next" ${historyCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div>`;
+  return { filtered, visible, pages, searchHtml, paginationHtml };
+}
+
 function renderHistoryPage() {
   const historyTx = store.transactions.filter(tx => dayKeyFromTimestamp(tx.createdAt) === historyDate);
+  const historyView = buildHistoryTableView(historyTx);
   const selectedTx = historyTx.filter(tx => tx.status !== "cancelled");
   const totalUnits = selectedTx.reduce((sum, tx) => sum + (tx.items || []).reduce((qty, item) => qty + Number(item.qty || 0), 0), 0);
   const revenue = sumBy(selectedTx, "total");
   const selectedDateText = formatDate(dateFromKey(historyDate), { day: "numeric", month: "long", year: "numeric" });
   return `${pageHeading("Riwayat transaksi", "Telusuri transaksi kasir berdasarkan tanggal.", `<input type="date" id="history-date" value="${historyDate}" aria-label="Pilih tanggal transaksi">`)}
     <section class="stats-grid">${statCard("Penjualan tanggal ini", money(revenue), "↗", `${integer(selectedTx.length)} transaksi selesai`)}${statCard("Jumlah transaksi", integer(historyTx.length), "▣", "Termasuk transaksi dibatalkan")}${statCard("Unit terjual", integer(totalUnits), "＋", "Setelah dikurangi transaksi batal")}${statCard("Tanggal laporan", selectedDateText, "◷", "Gunakan tanggal di kanan atas")}</section>
-    <section class="panel">${panelHeader("Transaksi pada tanggal ini", `${integer(historyTx.length)} transaksi tersimpan · ${integer(selectedTx.length)} selesai`)}${renderTransactionTable(historyTx, true)}${selectedTx.length ? `<div style="margin-top:13px;display:flex;justify-content:flex-end"><strong>Total penjualan: ${money(revenue)}</strong></div>` : ""}</section>`;
+    <section class="panel">${panelHeader("Transaksi pada tanggal ini", `${integer(historyView.filtered.length)} dari ${integer(historyTx.length)} transaksi cocok`)}${historyView.searchHtml}${renderTransactionTable(historyView.visible, true)}${historyView.paginationHtml}${selectedTx.length ? `<div style="margin-top:13px;display:flex;justify-content:flex-end"><strong>Total penjualan: ${money(revenue)}</strong></div>` : ""}</section>`;
 }
 
 function renderCashierHistoryPage() {
   const filteredAll = store.transactions.filter(tx => dayKeyFromTimestamp(tx.createdAt) === historyDate);
   const filtered = filteredAll.filter(tx => tx.status !== "cancelled");
-  return `${pageHeading("Riwayat transaksi", "Cari transaksi kasir berdasarkan tanggal.", `<input type="date" id="history-date" value="${historyDate}">`)}<section class="stats-grid">${statCard("Total transaksi", integer(filtered.length), "▣", formatDate(dateFromKey(historyDate)))}${statCard("Total penjualan", money(sumBy(filtered,"total")), "↗", "Nilai transaksi pada tanggal terpilih")}</section><section class="panel">${panelHeader("Daftar transaksi", `Transaksi tanggal ${formatDate(dateFromKey(historyDate))}`)}${renderTransactionTable(filteredAll, true)}<div class="helper-text">Transaksi yang dibatalkan tetap terlihat di riwayat. Stok item otomatis dikembalikan ke POS dan penjualan yang batal tidak dihitung dalam total penjualan. Riwayat transaksi tidak dapat dihapus melalui akun kasir.</div></section>`;
+  const historyView = buildHistoryTableView(filteredAll);
+  return `${pageHeading("Riwayat transaksi", "Cari transaksi kasir berdasarkan tanggal.", `<input type="date" id="history-date" value="${historyDate}">`)}<section class="stats-grid">${statCard("Total transaksi", integer(filtered.length), "▣", formatDate(dateFromKey(historyDate)))}${statCard("Total penjualan", money(sumBy(filtered,"total")), "↗", "Nilai transaksi pada tanggal terpilih")}</section><section class="panel">${panelHeader("Daftar transaksi", `Transaksi tanggal ${formatDate(dateFromKey(historyDate))} · ${integer(historyView.filtered.length)} hasil`)}${historyView.searchHtml}${renderTransactionTable(historyView.visible, true)}${historyView.paginationHtml}<div class="helper-text">Transaksi yang dibatalkan tetap terlihat di riwayat. Stok item otomatis dikembalikan ke POS dan penjualan yang batal tidak dihitung dalam total penjualan. Riwayat transaksi tidak dapat dihapus melalui akun kasir.</div></section>`;
 }
 
 function filteredPosTransactions() {
@@ -4965,11 +5111,11 @@ function renderPosPage() {
     ? `${integer(transactionRows.length)} transaksi cocok dengan pencarian`
     : "Lima transaksi terbaru hari ini · ketik untuk mencari riwayat lainnya";
   return `${pageHeading("POS Kasir", "", `<span class="status success">● Sistem siap</span>`)}
+    <section class="panel" style="margin-bottom:15px">${panelHeader("Pencarian transaksi POS", transactionSubtitle)}<div class="table-toolbar"><input id="pos-transaction-search" type="search" value="${escapeHtml(posTransactionSearchQuery)}" placeholder="Cari nama menu, kode transaksi, nama mitra, atau kasir..." aria-label="Cari transaksi berdasarkan menu, kode transaksi, mitra, atau kasir"></div><div id="pos-transaction-results">${renderTransactionTable(transactionRows, true)}</div></section>
     <div class="pos-layout"><section class="panel">${panelHeader("Daftar menu", `${integer(availableMenus.length)} menu aktif`, `<span class="muted" style="font-size:10px">Klik menu untuk menambahkan</span>`)}
       <div class="pos-searchbar"><input id="pos-menu-search" type="search" value="${escapeHtml(posSearchQuery)}" placeholder="Cari nama menu atau scan QR/barcode..." autocomplete="off" aria-label="Cari atau scan menu"></div>
       <div id="pos-menu-results"></div><div id="pos-menu-pagination" class="pos-pagination"></div>
-    </section><aside class="panel cart-panel">${panelHeader("Pesanan", `${cartItems.length} jenis menu dalam keranjang`)}<div class="cart-items">${cartItems.length ? cartItems.map(item => `<div class="cart-item"><div><div class="cart-item-name">${escapeHtml(item.name)}</div><div class="cart-item-price">${money(item.price)} / item</div></div><div class="qty-control"><button data-cart-dec="${item.menuId}" aria-label="Kurangi">−</button><strong>${item.qty}</strong><button data-cart-inc="${item.menuId}" aria-label="Tambah">＋</button></div></div>`).join("") : `<div class="cart-empty">Keranjang masih kosong.<br>Pilih menu di sebelah kiri.</div>`}</div><div class="cart-total"><span>Total pembayaran</span><strong>${money(total)}</strong></div><button class="btn btn-primary" id="checkout-btn" ${cartItems.length ? "" : "disabled"}>Bayar</button><button class="btn btn-light" id="clear-cart-btn" ${cartItems.length ? "" : "disabled"}>Kosongkan keranjang</button></aside></div>
-    <section class="panel" style="margin-top:15px">${panelHeader("Pencarian transaksi POS", transactionSubtitle)}<div class="table-toolbar"><input id="pos-transaction-search" type="search" value="${escapeHtml(posTransactionSearchQuery)}" placeholder="Cari nama menu, kode transaksi, nama mitra, atau kasir..." aria-label="Cari transaksi berdasarkan menu, kode transaksi, mitra, atau kasir"></div><div id="pos-transaction-results">${renderTransactionTable(transactionRows, true)}</div></section>`;
+    </section><aside class="panel cart-panel">${panelHeader("Pesanan", `${cartItems.length} jenis menu dalam keranjang`)}<div class="cart-items">${cartItems.length ? cartItems.map(item => `<div class="cart-item"><div><div class="cart-item-name">${escapeHtml(item.name)}</div><div class="cart-item-price">${money(item.price)} / item</div></div><div class="qty-control"><button data-cart-dec="${item.menuId}" aria-label="Kurangi">−</button><strong>${item.qty}</strong><button data-cart-inc="${item.menuId}" aria-label="Tambah">＋</button></div></div>`).join("") : `<div class="cart-empty">Keranjang masih kosong.<br>Pilih menu di sebelah kiri.</div>`}</div><div class="cart-total"><span>Total pembayaran</span><strong>${money(total)}</strong></div><button class="btn btn-primary" id="checkout-btn" ${cartItems.length ? "" : "disabled"}>Bayar</button><button class="btn btn-light" id="clear-cart-btn" ${cartItems.length ? "" : "disabled"}>Kosongkan keranjang</button></aside></div>`;
 }
 function filteredPosMenus() {
   const queryText = posSearchQuery.trim().toLowerCase();
@@ -5077,7 +5223,7 @@ function renderStockPage() {
   return `${pageHeading(catalogOnly ? "Menu & persediaan" : "Pemantauan stok", catalogOnly ? "Kelola daftar menu, mitra, harga, dan status menu KALAP." : "Pantau daftar menu dan ketersediaan stok hari ini.", fullResetAction)}
     ${stats}
     <section class="panel">
-      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<button class="btn btn-light" data-export-menus>Ekspor daftar CSV</button>`)}
+      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="heading-actions"><button class="btn btn-light" data-export-menus>Ekspor daftar CSV</button>${catalogOnly ? '<button class="btn btn-primary" data-export-today-menus-pdf>Ekspor menu tersedia hari ini (PDF)</button>' : ''}</div>`)}
       <div class="table-toolbar"><input id="menu-search" type="search" value="${escapeHtml(menuListSearchQuery)}" placeholder="Cari nama menu, mitra, atau ID QR..."><select id="menu-status-filter"><option value="all" ${menuStatusFilter === "all" ? "selected" : ""}>Semua status</option><option value="active" ${menuStatusFilter === "active" ? "selected" : ""}>Aktif</option><option value="inactive" ${menuStatusFilter === "inactive" ? "selected" : ""}>Nonaktif</option></select></div>
       <div class="table-wrap"><table id="all-menu-table"><thead><tr><th>Nama menu</th><th>Mitra</th><th>Harga jual</th>${stockColumn}<th>ID QR</th><th>Status</th>${profile.role === "superadmin" ? "<th>Aksi</th>" : ""}</tr></thead><tbody>${visibleMenus.length ? visibleMenus.map(menu => `<tr data-menu-row><td><strong>${escapeHtml(menu.name)}</strong></td><td>${escapeHtml(menu.partnerName || "—")}</td><td>${money(menu.price)}</td>${stockCell(menu)}<td><code>${escapeHtml(menuQrPayload(menu))}</code></td><td><span class="status ${menu.active !== false ? "success" : "inactive"}">${menu.active !== false ? "Aktif" : "Nonaktif"}</span></td>${profile.role === "superadmin" ? `<td><div class="account-actions"><button class="action-link" data-edit-menu="${menu.id}">Edit</button><button class="action-link danger-link" data-delete-menu="${menu.id}">Hapus</button></div></td>` : ""}</tr>`).join("") : `<tr><td colspan="${emptyColspan}" class="table-empty">Tidak ada menu yang cocok dengan pencarian.</td></tr>`}</tbody></table></div>
       <div class="pagination-row"><span class="helper-text">Halaman ${menuListCurrentPage} dari ${pages} · ${integer(filteredMenus.length)} menu</span><div class="page-buttons"><button type="button" data-menu-list-page="prev" ${menuListCurrentPage <= 1 ? "disabled" : ""} aria-label="Sebelumnya" title="Sebelumnya">‹</button><button type="button" data-menu-list-page="next" ${menuListCurrentPage >= pages ? "disabled" : ""} aria-label="Berikutnya" title="Berikutnya">›</button></div></div>
@@ -5640,12 +5786,27 @@ function renderLabelsPage() {
     </section>`;
 }
 
+const PARTNER_STICKER_PRINT_STATUS_TTL_MS = 24 * 60 * 60 * 1000;
+function isPartnerStickerPrintStatusActive(row, now = Date.now()) {
+  if (row?.status !== "printed") return false;
+  const printedAt = asDate(row.printedAt || row.updatedAt);
+  if (!printedAt || Number.isNaN(printedAt.getTime())) return false;
+  return now - printedAt.getTime() < PARTNER_STICKER_PRINT_STATUS_TTL_MS;
+}
+function partnerStickerStatusSignature() {
+  const partnerId = String(profile?.partnerId || "");
+  return store.labelPrintRequests.filter(row => row.partnerId === partnerId && row.status === "printed")
+    .map(row => `${row.id}:${asDate(row.printedAt || row.updatedAt)?.getTime() || 0}:${isPartnerStickerPrintStatusActive(row) ? "active" : "expired"}`)
+    .sort().join("|");
+}
+
 function renderPartnerStickerPage() {
   const partnerId = String(profile?.partnerId || "");
   const menus = getPartnerStickerEligibleMenus();
   const requests = store.labelPrintRequests.filter(row => row.partnerId === partnerId);
   const pendingCount = requests.filter(row => row.status === "pending").length;
-  const printedCount = requests.filter(row => row.status === "printed").length;
+  const printedCount = requests.filter(isPartnerStickerPrintStatusActive).length;
+  lastPartnerStickerStatusSignature = partnerStickerStatusSignature();
   const statusLabel = pendingCount > 0 ? "Menunggu dicetak" : printedCount > 0 ? "Sudah dicetak" : "Belum ada pengajuan";
   const statusClass = pendingCount > 0 ? "pending" : printedCount > 0 ? "success" : "neutral";
   const pages = Math.max(1, Math.ceil(menus.length / partnerStickerPageSize));
@@ -5788,10 +5949,28 @@ function attachPageEvents() {
     const value = event.target.value;
     if (!value) return;
     historyDate = value;
+    historySearchQuery = "";
+    historyCurrentPage = 1;
     const newMonth = value.slice(0, 7);
     if (newMonth !== monthKey) subscribeMonthData(newMonth);
     else renderPage();
   });
+  $("#history-search")?.addEventListener("input", event => {
+    historySearchQuery = event.target.value;
+    historyCurrentPage = 1;
+    const caret = event.target.selectionStart ?? historySearchQuery.length;
+    renderPage();
+    const input = $("#history-search");
+    if (input) { input.focus(); input.setSelectionRange(caret, caret); }
+  });
+  $$('[data-history-page]').forEach(button => button.addEventListener("click", () => {
+    historyCurrentPage += button.dataset.historyPage === "next" ? 1 : -1;
+    renderPage();
+  }));
+  $$('[data-history-page-number]').forEach(button => button.addEventListener("click", () => {
+    historyCurrentPage = Number(button.dataset.historyPageNumber);
+    renderPage();
+  }));
   $("#create-user-form")?.addEventListener("submit", createUserSubmit);
   $("#profile-form")?.addEventListener("submit", saveOwnProfileSubmit);
   $("#create-partner-form")?.addEventListener("submit", createPartnerSubmit);
@@ -5919,6 +6098,7 @@ function attachPageEvents() {
   updateLabelSelectionSummary();
   refreshUnifiedLabelSearch();
   $('[data-export-menus]')?.addEventListener("click", exportMenusCsv);
+  $('[data-export-today-menus-pdf]')?.addEventListener("click", exportAvailableMenusPdf);
   $("#reset-entire-system")?.addEventListener("click", event => resetEntireSystem(event.currentTarget));
   $$('[data-detail-tx]').forEach(button => button.addEventListener("click", () => showTransactionDetail(button.dataset.detailTx)));
   $$('[data-cancel-tx]').forEach(button => button.addEventListener("click", () => cancelTransactionFromHistory(button.dataset.cancelTx, button)));
@@ -6809,6 +6989,100 @@ function exportMenusCsv() {
   const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8;"});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`KALAP-daftar-menu-${jakartaDateKey(new Date())}.csv`;a.click();URL.revokeObjectURL(url);
 }
 
+function pdfSafeText(value) {
+  return String(value ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[–—]/g, "-")
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[^\x20-\x7E]/g, "?")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)");
+}
+
+function buildAvailableMenusPdf(menuRows, dateKey) {
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const rowsPerPage = 27;
+  const pages = [];
+  for (let offset = 0; offset < menuRows.length; offset += rowsPerPage) {
+    const pageRows = menuRows.slice(offset, offset + rowsPerPage);
+    const commands = [];
+    commands.push("BT /F1 18 Tf 48 790 Td (KALAP - MENU TERSEDIA) Tj ET");
+    commands.push(`BT /F1 10 Tf 48 770 Td (Tanggal: ${pdfSafeText(formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" }))}) Tj ET`);
+    commands.push("0.75 w 48 748 m 547 748 l S");
+    commands.push("BT /F1 11 Tf 52 727 Td (Nama menu) Tj ET");
+    commands.push("BT /F1 11 Tf 440 727 Td (Harga) Tj ET");
+    commands.push("0.5 w 48 716 m 547 716 l S");
+    let y = 695;
+    for (const row of pageRows) {
+      const name = pdfSafeText(row.name).slice(0, 58);
+      const price = pdfSafeText(money(row.price));
+      commands.push(`BT /F1 10 Tf 52 ${y} Td (${name}) Tj ET`);
+      commands.push(`BT /F1 10 Tf 440 ${y} Td (${price}) Tj ET`);
+      commands.push(`0.25 w 48 ${y - 8} m 547 ${y - 8} l S`);
+      y -= 22;
+    }
+    commands.push(`BT /F1 8 Tf 48 34 Td (Halaman ${pages.length + 1}) Tj ET`);
+    pages.push(commands.join("\n"));
+  }
+
+  const objects = [];
+  const addObject = value => { objects.push(value); return objects.length; };
+  const catalogId = addObject("");
+  const pagesId = addObject("");
+  const fontId = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const pageIds = [];
+  for (const content of pages) {
+    const contentId = addObject(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    const pageId = addObject(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageWidth.toFixed(2)} ${pageHeight.toFixed(2)}] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+    pageIds.push(pageId);
+  }
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map(id => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+
+  let pdf = "%PDF-1.4\n%KALAP\n";
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let index = 1; index < offsets.length; index += 1) {
+    pdf += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return new Blob([pdf], { type: "application/pdf" });
+}
+
+function exportAvailableMenusPdf() {
+  if (profile?.role !== "superadmin") return toast("Ekspor menu harian hanya tersedia untuk Superadmin.", "error");
+  const todayKey = jakartaDateKey(new Date());
+  const availableMenus = store.menus
+    .filter(menu => menu.active !== false && menu.deleted !== true && menuStockForDate(menu, todayKey) > 0)
+    .slice()
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  if (!availableMenus.length) return toast("Belum ada menu dengan stok tersedia hari ini untuk diekspor.", "info");
+  try {
+    const blob = buildAvailableMenusPdf(availableMenus, todayKey);
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `KALAP-menu-tersedia-${todayKey}.pdf`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`${integer(availableMenus.length)} menu tersedia berhasil diekspor ke PDF.`, "success");
+  } catch (error) {
+    console.error("Ekspor PDF menu harian gagal:", error);
+    toast("PDF menu harian gagal dibuat. Silakan coba lagi.", "error");
+  }
+}
+
 
 function selectLabelMenu(menuId) {
   const menu = store.menus.find(row => row.id === menuId && row.active !== false && row.deleted !== true);
@@ -7271,6 +7545,15 @@ async function stockRequestSubmit(event) {
   const menu = store.menus.find(item => item.id === menuId && item.partnerId === profile.partnerId && item.active !== false && item.deleted !== true);
   if (!menu) return toast("Menu tidak ditemukan atau bukan milik akun Mitra Anda.", "error");
   if (!Number.isInteger(qty) || qty < 1 || qty > 100000) return toast("Jumlah stok harus berupa angka bulat 1–100.000.", "error");
+  const todayKey = jakartaDateKey(new Date());
+  const hasManualStockToday = (Array.isArray(menu.manualStockInputDates) && menu.manualStockInputDates.map(String).includes(todayKey))
+    || store.dailyStockMovements.some(row => row.menuId === menuId
+      && movementBusinessDate(row) === todayKey
+      && row.source === "manual" && row.type === "in"
+      && !row.voided && !row.hiddenFromDaily && row.supersededBySuperadminEdit !== true);
+  if (hasManualStockToday) {
+    return kalapAlert("Stok untuk menu ini sudah diinput oleh tim hari ini. Pengajuan Mitra tidak perlu dibuat agar stok tidak tercatat dua kali.", "Stok sudah diinput oleh tim");
+  }
 
   setBusy(button, true, "Mengirim pengajuan...");
   try {
@@ -7288,7 +7571,12 @@ async function stockRequestSubmit(event) {
     closePartnerQuantityModal();
     renderPage();
   } catch (error) {
-    toast(friendlyError(error), "error");
+    const message = friendlyError(error);
+    if (String(error?.message || "").includes("STOK_SUDAH_DIINPUT_TIM:")) {
+      kalapAlert(String(error.message).replace("STOK_SUDAH_DIINPUT_TIM: ", ""), "Stok sudah diinput oleh tim");
+    } else {
+      toast(message, "error");
+    }
   } finally {
     setBusy(button, false);
   }
@@ -7807,6 +8095,10 @@ document.addEventListener("keydown",event=>{if(event.key==="Escape")closeSidebar
 let lastJakartaDay = jakartaDateKey(new Date());
 setInterval(() => {
   updateClockLabels();
+  if (profile?.role === "partner" && activePage === "partnerSticker") {
+    const signature = partnerStickerStatusSignature();
+    if (signature !== lastPartnerStickerStatusSignature) renderPage();
+  }
   const currentDay = jakartaDateKey(new Date());
   if (currentDay !== lastJakartaDay) {
     const previousDay = lastJakartaDay;
