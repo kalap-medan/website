@@ -1225,6 +1225,28 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
 .partner-sales-date-range { width: 100%; justify-content: flex-start; }
 @media (max-width: 1100px) { .stats-grid.partner-dashboard-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .stats-grid.partner-dashboard-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .partner-sales-date-range { align-items: stretch; } .partner-sales-date-range label, .partner-sales-date-range input, .partner-sales-date-range button { width: 100%; } }
+
+
+/* KALAP — cetak label: nama menu panjang otomatis turun baris */
+.label-preview {
+  grid-template-rows: auto minmax(0, 1fr) 4.2mm !important;
+  align-content:stretch !important;
+}
+.label-preview-name {
+  width:100% !important; min-width:0 !important; height:auto !important; min-height:0 !important;
+  max-height:none !important; overflow:visible !important; text-overflow:clip !important;
+  white-space:normal !important; overflow-wrap:anywhere !important; word-break:normal !important;
+  text-align:center !important; font:600 7.5pt/1.05 Arial,sans-serif !important;
+  align-self:center !important;
+}
+.label-preview-barcode {
+  width:27mm !important; height:100% !important; min-height:0 !important;
+  max-height:26mm !important; align-self:stretch !important;
+}
+.label-preview-barcode svg {
+  max-width:100% !important; max-height:100% !important;
+}
+
 </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -8102,7 +8124,7 @@ function printMenuLabels(menuOrItems, copies = 1, options = {}) {
   if (document.body.classList.contains("printing-labels")) throw new Error("Pekerjaan cetak label sebelumnya belum selesai.");
 
   // KALAP hanya mendukung label GAP ukuran 30 × 40 mm (portrait).
-  const layout = { width: 30, height: 40, qrWidth: 27, qrHeight: 26, qrSize: 25.4, rows: "4.2mm 26mm 4.2mm", padding: ".6mm 1mm" };
+  const layout = { width: 30, height: 40, qrWidth: 27, qrHeight: 26, qrSize: 25.4, rows: "auto minmax(0, 1fr) 4.2mm", padding: ".6mm 1mm" };
   let root = document.getElementById("label-print-root");
   if (!root) { root = document.createElement("div"); root.id = "label-print-root"; document.body.appendChild(root); }
   root.innerHTML = "";
@@ -8113,18 +8135,9 @@ function printMenuLabels(menuOrItems, copies = 1, options = {}) {
   normalizedItems.forEach(({ menu, copies: itemCopies }) => {
     const template = document.createElement("div");
     template.className = "print-label";
-    const nameCanvas = document.createElement("canvas");
-    const nameContext = nameCanvas.getContext("2d");
-    const maxNameWidthPx = (28 / 25.4) * 96;
-    let nameFontPt = 7.5;
-    if (nameContext) {
-      nameContext.font = `600 ${nameFontPt}pt Arial`;
-      const measuredNameWidth = nameContext.measureText(String(menu.name || "")).width;
-      if (measuredNameWidth > maxNameWidthPx) {
-        nameFontPt = Math.max(5.2, nameFontPt * maxNameWidthPx / measuredNameWidth);
-      }
-    }
-    template.innerHTML = `<div class="print-label-name" style="font-size:${nameFontPt.toFixed(2)}pt !important">${escapeHtml(menu.name)}</div><div class="print-label-barcode"></div><div class="print-label-price">${money(menu.price)}</div>`;
+    // Nama menu dibiarkan pada ukuran yang mudah dibaca dan dibungkus ke baris berikutnya.
+    // Area QR akan menyesuaikan sisa ruang agar nama panjang tetap terlihat utuh.
+    template.innerHTML = `<div class="print-label-name">${escapeHtml(menu.name || "Menu")}</div><div class="print-label-barcode"></div><div class="print-label-price">${money(menu.price)}</div>`;
     drawMenuQr(template.querySelector(".print-label-barcode"), menuQrPayload(menu));
     for (let index = 0; index < itemCopies; index += 1) fragment.appendChild(template.cloneNode(true));
   });
@@ -8146,8 +8159,8 @@ function printMenuLabels(menuOrItems, copies = 1, options = {}) {
       body.printing-labels #label-print-root { display: block !important; position: static !important; width: 30mm !important; max-width: 30mm !important; margin: 0 !important; padding: 0 !important; }
       body.printing-labels .print-label { display: grid !important; grid-template-columns: 1fr !important; grid-template-rows: ${rows} !important; row-gap: .2mm !important; align-content: center !important; justify-items: center !important; width: 30mm !important; min-width: 30mm !important; max-width: 30mm !important; height: 40mm !important; min-height: 40mm !important; max-height: 40mm !important; margin: 0 !important; padding: ${padding} !important; box-sizing: border-box !important; overflow: hidden !important; border: 0 !important; box-shadow: none !important; background: #fff !important; color: #000 !important; break-after: page !important; page-break-after: always !important; }
       body.printing-labels .print-label:last-child { break-after: auto !important; page-break-after: auto !important; }
-      body.printing-labels .print-label-name { width: 100% !important; height: auto !important; line-height: 1.05 !important; align-self: center !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; text-align: center !important; font: 600 7.5pt/1.05 Arial, sans-serif !important; }
-      body.printing-labels .print-label-barcode { display: flex !important; align-items: center !important; justify-content: center !important; width: ${qrWidth}mm !important; max-width: 100% !important; height: ${qrHeight}mm !important; overflow: hidden !important; background: #fff !important; }
+      body.printing-labels .print-label-name { display:block !important; width:100% !important; min-width:0 !important; height:auto !important; min-height:0 !important; max-height:none !important; line-height:1.05 !important; align-self:center !important; white-space:normal !important; overflow-wrap:anywhere !important; word-break:normal !important; overflow:visible !important; text-overflow:clip !important; text-align:center !important; font:600 7.5pt/1.05 Arial,sans-serif !important; }
+      body.printing-labels .print-label-barcode { display:flex !important; align-items:center !important; justify-content:center !important; width:${qrWidth}mm !important; max-width:100% !important; height:100% !important; min-height:0 !important; max-height:${qrHeight}mm !important; align-self:stretch !important; overflow:hidden !important; background:#fff !important; }
       body.printing-labels .print-label-barcode svg { display: block !important; width: ${qrSize}mm !important; height: ${qrSize}mm !important; max-width: 100% !important; max-height: 100% !important; shape-rendering: crispEdges !important; }
       body.printing-labels .print-label-price { height: auto !important; line-height: 1.05 !important; align-self: center !important; font: 700 9pt/1.05 Arial, sans-serif !important; white-space: nowrap !important; }
     }
