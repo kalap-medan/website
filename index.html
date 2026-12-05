@@ -1386,6 +1386,7 @@ let financeFromDate = jakartaDateKey(new Date());
 let financeToDate = jakartaDateKey(new Date());
 let financeBookMonth = jakartaMonthKey(new Date());
 let manualCashBookEntries = [];
+let financeManualRevenueLoading = false;
 let manualCashBookLoading = false;
 let manualCashBookError = "";
 let manualCashBookUnsubscribers = [];
@@ -1447,8 +1448,8 @@ let transferUnsubscribers = [];
 let financeUnsubscribers = [];
 let store = {
   menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [],
-  dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [],
+  dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [],
   transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [],
   dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null
 };
@@ -3941,8 +3942,8 @@ async function callApi(name, payload = {}) {
 }
 function safeUnsubscribe(list) { list.forEach(unsub => { try { unsub(); } catch (_) {} }); list.length = 0; }
 function resetStore() {
-  store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], financeTransactions: [], financeCashflows: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
+  store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
   menusLoaded = false;
   pendingStockRequestsLoaded = false;
   pendingLabelPrintRequestsLoaded = false;
@@ -4122,6 +4123,10 @@ function stopPageSubscriptions() {
   safeUnsubscribe(financeUnsubscribers);
   safeUnsubscribe(manualCashBookUnsubscribers);
   manualCashBookEntries = [];
+  financeManualRevenueLoading = false;
+  store.financeManualRevenue = [];
+  store.dashboardManualRevenue = [];
+  store.dashboardTodayManualRevenue = [];
   manualCashBookLoading = false;
   manualCashBookError = "";
   manualCashBookEditingId = "";
@@ -4512,6 +4517,19 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
     }
     notifyDashboardDataChanged("transactions");
   }, onDataError));
+  store.dashboardManualRevenue = [];
+  store.dashboardTodayManualRevenue = [];
+  if (profile?.role === "superadmin") {
+    const manualRevenueQuery = query(collection(db, "manualRevenueEntries"),
+      where("dateKey", ">=", range.from), where("dateKey", "<=", range.to), limit(5000));
+    dashboardUnsubscribers.push(onSnapshot(manualRevenueQuery, snap => {
+      store.dashboardManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
+        store.dashboardTodayManualRevenue = store.dashboardManualRevenue.filter(row => String(row.dateKey || "") === dashboardDateKey);
+      }
+      scheduleDashboardRender();
+    }, onDataError));
+  }
   const movementByBusinessDate = query(collection(db, "stockMovements"),
     where("businessDate", ">=", range.from),
     where("businessDate", "<", jakartaDateKey(range.end)), limit(10000));
@@ -4547,6 +4565,7 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
     safeUnsubscribe(dashboardTodayUnsubscribers);
     store.dashboardTodayTransactions = store.dashboardTransactions.filter(row => transactionBusinessDate(row) === dashboardDateKey);
     store.dashboardTodayMovements = store.dashboardMovements.filter(row => movementBusinessDate(row) === dashboardDateKey);
+    store.dashboardTodayManualRevenue = store.dashboardManualRevenue.filter(row => String(row.dateKey || "") === dashboardDateKey);
     return;
   }
   safeUnsubscribe(dashboardTodayUnsubscribers);
@@ -4570,6 +4589,11 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
     store.dashboardTodayTransactions = snap.docs.map(item => ({ id: item.id, ...item.data() }));
     notifyTodayChanged();
   }, onDataError));
+  dashboardTodayUnsubscribers.push(onSnapshot(query(collection(db, "manualRevenueEntries"),
+    where("dateKey", "==", dashboardDateKey), limit(5000)), snap => {
+      store.dashboardTodayManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      scheduleDashboardRender();
+    }, onDataError));
   const movementsByBusinessDate = query(collection(db, "stockMovements"),
     where("businessDate", "==", dashboardDateKey), limit(10000));
   dashboardTodayUnsubscribers.push(subscribeMergedDocumentQueries(
@@ -4588,6 +4612,8 @@ function subscribeFinanceRange(fromKey = financeFromDate, toKey = financeToDate)
   financeFromDate = range.from;
   financeToDate = range.to;
   store.financeTransactions = [];
+  store.financeManualRevenue = [];
+  financeManualRevenueLoading = true;
   const startTs = Timestamp.fromDate(range.start);
   const endTs = Timestamp.fromDate(range.end);
   const txQuery = query(collection(db, "transactions"),
@@ -4598,6 +4624,19 @@ function subscribeFinanceRange(fromKey = financeFromDate, toKey = financeToDate)
     store.financeTransactions = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
     renderIfPage("finance");
   }, onDataError));
+  const manualRevenueQuery = query(collection(db, "manualRevenueEntries"),
+    where("dateKey", ">=", range.from), where("dateKey", "<=", range.to), limit(5000));
+  financeUnsubscribers.push(onSnapshot(manualRevenueQuery, snap => {
+    store.financeManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }))
+      .sort((a, b) => String(b.dateKey || "").localeCompare(String(a.dateKey || ""))
+        || (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
+    financeManualRevenueLoading = false;
+    renderIfPage("finance");
+  }, error => {
+    financeManualRevenueLoading = false;
+    onDataError(error);
+    renderIfPage("finance");
+  }));
 }
 
 function subscribeManualCashBook(monthKey = financeBookMonth) {
@@ -4653,6 +4692,52 @@ function updateManualCashBookDifferencePreview() {
   const signSymbol = sign === "minus" ? "−" : "+";
   preview.className = `manual-cash-book-difference-preview ${sign === "minus" ? "negative" : "positive"}`;
   preview.textContent = `Yang akan dicatat: ${signSymbol}${money(amount)} (${signLabel})`;
+}
+
+function printManualCashBookPdf() {
+  if (profile?.role !== "superadmin") return toast("Hanya Superadmin yang dapat mencetak pembukuan.", "error");
+  if (manualCashBookLoading) return toast("Pembukuan masih dimuat. Coba cetak setelah data selesai dimuat.", "error");
+  const month = financeBookMonth || jakartaMonthKey(new Date());
+  const monthLabel = new Intl.DateTimeFormat("id-ID", {
+    month: "long", year: "numeric", timeZone: "Asia/Jakarta"
+  }).format(dateFromKey(`${month}-01`));
+  const rows = manualCashBookEntries.slice().sort((a, b) =>
+    String(a.dateKey || "").localeCompare(String(b.dateKey || ""))
+    || (asDate(a.createdAt)?.getTime() || 0) - (asDate(b.createdAt)?.getTime() || 0));
+  const totalIncome = sumBy(rows, "income");
+  const totalExpense = sumBy(rows, "expense");
+  const totalPlus = rows.reduce((sum, row) => sum + (row.differenceSign === "minus" ? 0 : Number(row.differenceAmount || 0)), 0);
+  const totalMinus = rows.reduce((sum, row) => sum + (row.differenceSign === "minus" ? Number(row.differenceAmount || 0) : 0), 0);
+  const latestBalance = rows.length ? Number(rows[rows.length - 1].totalBalance || 0) : 0;
+  const tableRows = rows.map(row => {
+    const sign = row.differenceSign === "minus" ? "−" : "+";
+    const signLabel = row.differenceSign === "minus" ? "Minus" : "Plus";
+    return `<tr>
+      <td>${escapeHtml(formatDate(dateFromKey(row.dateKey), { day: "numeric", month: "short", year: "numeric" }))}</td>
+      <td>${escapeHtml(row.title || manualCashBookTitle(row.dateKey))}</td>
+      <td>${escapeHtml(row.description || "—")}</td>
+      <td class="number">${escapeHtml(money(row.income || 0))}</td>
+      <td class="number">${escapeHtml(money(row.expense || 0))}</td>
+      <td class="number">${escapeHtml(`${signLabel} (${sign}) ${money(row.differenceAmount || 0)}`)}</td>
+      <td class="number">${escapeHtml(money(row.totalBalance || 0))}</td>
+    </tr>`;
+  }).join("");
+  const printWindow = window.open("", "_blank");
+  if (!printWindow) return toast("Jendela cetak diblokir browser. Izinkan pop-up untuk situs KALAP lalu coba lagi.", "error");
+  const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pembukuan KALAP ${escapeHtml(monthLabel)}</title>
+    <style>
+      *{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#222;margin:24px;font-size:11px}h1{font-size:20px;margin:0 0 5px}p{margin:0 0 18px;color:#666}.summary{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:0 0 18px}.summary div{border:1px solid #ddd;padding:9px}.summary span{display:block;color:#666;font-size:9px;margin-bottom:5px}.summary strong{font-size:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:7px 6px;vertical-align:top}th{background:#f3f3f3;text-align:left;font-size:10px}.number{text-align:right;white-space:nowrap}.empty{text-align:center;padding:20px;color:#777}.footer{margin-top:14px;color:#777;font-size:9px}@page{size:A4 landscape;margin:12mm}@media print{body{margin:0}.summary{break-inside:avoid}thead{display:table-header-group}tr{break-inside:avoid}}
+    </style></head><body>
+      <h1>Pembukuan Manual KALAP</h1><p>Periode ${escapeHtml(monthLabel)} · Dicetak ${escapeHtml(formatDate(new Date(), { day: "numeric", month: "long", year: "numeric" }))}</p>
+      <div class="summary"><div><span>Total pemasukan</span><strong>${escapeHtml(money(totalIncome))}</strong></div><div><span>Total pengeluaran</span><strong>${escapeHtml(money(totalExpense))}</strong></div><div><span>Selisih Plus (+)</span><strong>${escapeHtml(money(totalPlus))}</strong></div><div><span>Selisih Minus (−)</span><strong>${escapeHtml(money(totalMinus))}</strong></div><div><span>Saldo terakhir</span><strong>${escapeHtml(money(latestBalance))}</strong></div></div>
+      <table><thead><tr><th>Tanggal</th><th>Judul</th><th>Keterangan</th><th>Pemasukan</th><th>Pengeluaran</th><th>Selisih</th><th>Total saldo</th></tr></thead><tbody>${tableRows || `<tr><td colspan="7" class="empty">Belum ada catatan pembukuan pada bulan ${escapeHtml(monthLabel)}.</td></tr>`}</tbody></table>
+      <div class="footer">Dokumen dicetak dari sistem KALAP.</div>
+    </body></html>`;
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
+  printWindow.focus();
+  printWindow.print();
 }
 
 async function saveManualCashBookEntry(event) {
@@ -4894,7 +4979,7 @@ function renderPage() {
     default: page.innerHTML = `<div class="panel">Halaman tidak ditemukan.</div>`;
   }
   attachPageEvents();
-  if (activePage === "dashboard") mountDashboardCharts();
+  if (activePage === "dashboard" || activePage === "finance") mountDashboardCharts();
 }
 function showPage(page) {
   if (page === "closing" && !["superadmin", "spv"].includes(profile?.role)) return toast("Halaman ini hanya dapat diakses Admin dan SPV.", "error");
@@ -4979,12 +5064,17 @@ function sumTransactionItems(transactions, key) { return transactions.reduce((su
 function dashboardRangeControls() {
   return `<div class="date-range-control"><label>Dari tanggal<input type="date" id="dashboard-from" value="${dashboardFrom}"></label><label>Sampai tanggal<input type="date" id="dashboard-to" value="${dashboardTo}"></label><button class="btn btn-primary" id="apply-dashboard-range" type="button">Terapkan</button></div>`;
 }
-function getDashboardKeys() {
-  const range = normalizeDateRange(dashboardFrom, dashboardTo);
-  const keys=[]; const cursor=new Date(range.start);
-  while(cursor < range.end && keys.length <= 366) { keys.push(jakartaDateKey(cursor)); cursor.setUTCDate(cursor.getUTCDate()+1); }
+function getDateKeysInRange(fromKey, toKey) {
+  const range = normalizeDateRange(fromKey, toKey);
+  const keys = [];
+  const cursor = new Date(range.start);
+  while (cursor < range.end && keys.length <= 366) {
+    keys.push(jakartaDateKey(cursor));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
   return keys;
 }
+function getDashboardKeys() { return getDateKeysInRange(dashboardFrom, dashboardTo); }
 function dailyApprovedStockSummary(dateKey, transactions, movements) {
   const dayTransactions = transactions.filter(row => row.status !== "cancelled" && transactionBusinessDate(row) === dateKey);
   // Movement edit/koreksi yang sudah digabung ke jumlah akhir batch tetap menjadi
@@ -5081,19 +5171,20 @@ function renderSuperadminDashboard() {
     && dayKeyFromTimestamp(row.createdAt) === today
     && transactionBusinessDate(row) === today);
   const dailyStock = dailyApprovedStockSummary(today, txs, todayMovements);
-  const revenue = sumBy(txs, "total");
+  const todayManualRevenue = store.dashboardTodayManualRevenue;
+  const revenue = sumBy(txs, "total") + sumBy(todayManualRevenue, "omzet");
   const fromText = formatDate(dateFromKey(dashboardFrom), { day: "numeric", month: "short", year: "numeric" });
   const toText = formatDate(dateFromKey(dashboardTo), { day: "numeric", month: "short", year: "numeric" });
   const periodText = dashboardFrom === dashboardTo ? fromText : `${fromText} sampai ${toText}`;
   return `${pageHeading("Dashboard", "Ringkasan penjualan dan stok hari ini.")}
     <section class="stats-grid">
-      ${statCard("Omzet hari ini", money(revenue), "↗", `${integer(txs.length)} transaksi selesai`)}
+      ${statCard("Omzet hari ini", money(revenue), "↗", `${integer(txs.length)} transaksi POS · ${integer(todayManualRevenue.length)} input manual`)}
       ${statCard("Stok masuk hari ini", integer(dailyStock.incoming), "＋", "Total unit diterima dari pengajuan Mitra dan input manual")}
       ${statCard("Stok terjual hari ini", integer(dailyStock.sold), "▣", "Total unit terjual melalui transaksi POS")}
       ${statCard("Sisa stok hari ini", integer(dailyStock.remaining), "▤", "Total unit tersedia setelah dikurangi penjualan")}
     </section>
     <section class="panel">${panelHeader("Grafik penjualan", `Penjualan pada ${periodText} · realtime`, dashboardRangeControls())}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div><div class="chart-click-hint">Klik tanggal pada grafik untuk melihat rincian penjualan dan stok pada tanggal tersebut.</div></section>
-    <section class="panel">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${periodText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Keuntungan KALAP dihitung dari komisi 20% atas penjualan produk Mitra. Bagian mitra adalah 80% dari penjualan produk tersebut.</div></section>`;
+    <section class="panel">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${periodText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Grafik menggabungkan pembagian hasil transaksi POS dan nilai keuntungan/transfer yang dicatat secara manual.</div></section>`;
 }
 function renderSpvDashboard() {
   const txs = store.dashboardTransactions.filter(row => row.status !== "cancelled" && transactionBusinessDate(row) >= dashboardFrom && transactionBusinessDate(row) <= dashboardTo);
@@ -5120,12 +5211,20 @@ function destroyCharts() { chartInstances.forEach(chart => { try { chart.destroy
 function mountDashboardCharts() {
   const salesCanvas = $("#sales-chart");
   if (!salesCanvas || typeof Chart === "undefined") return;
+  const isFinanceChart = activePage === "finance";
+  const rangeFrom = isFinanceChart ? financeFromDate : dashboardFrom;
+  const rangeTo = isFinanceChart ? financeToDate : dashboardTo;
+  const sourceTransactions = isFinanceChart ? store.financeTransactions : store.dashboardTransactions;
+  const sourceManualRevenue = isFinanceChart ? store.financeManualRevenue : store.dashboardManualRevenue;
   let keys = [];
-  try { keys = getDashboardKeys(); }
+  try { keys = getDateKeysInRange(rangeFrom, rangeTo); }
   catch (error) { toast(error.message, "error"); return; }
 
-  const rangeTransactions = store.dashboardTransactions.filter(row =>
-    row.status !== "cancelled" && transactionBusinessDate(row) >= dashboardFrom && transactionBusinessDate(row) <= dashboardTo
+  const rangeTransactions = sourceTransactions.filter(row =>
+    row.status !== "cancelled" && transactionBusinessDate(row) >= rangeFrom && transactionBusinessDate(row) <= rangeTo
+  );
+  const rangeManualRevenue = sourceManualRevenue.filter(row =>
+    String(row.dateKey || "") >= rangeFrom && String(row.dateKey || "") <= rangeTo
   );
   const dailySales = new Map();
   const dailyIn = new Map();
@@ -5134,7 +5233,11 @@ function mountDashboardCharts() {
     const key = transactionBusinessDate(tx);
     dailySales.set(key, (dailySales.get(key) || 0) + Number(tx.total || 0));
   }
-  for (const row of store.dashboardCashflows.filter(item => item.status !== "cancelled")) {
+  for (const row of rangeManualRevenue) {
+    const key = String(row.dateKey || "");
+    dailySales.set(key, (dailySales.get(key) || 0) + Number(row.omzet || 0));
+  }
+  for (const row of (isFinanceChart ? [] : store.dashboardCashflows).filter(item => item.status !== "cancelled")) {
     const key = String(row.businessDate || dayKeyFromTimestamp(row.createdAt));
     const map = row.type === "expense" ? dailyOut : dailyIn;
     map.set(key, (map.get(key) || 0) + Number(row.amount || 0));
@@ -5144,11 +5247,11 @@ function mountDashboardCharts() {
     ? formatDate(dateFromKey(keys[items[0].dataIndex]), { day: "numeric", month: "long", year: "numeric" }) : "";
   const onChartClick = (_, elements) => {
     const item = elements?.[0];
-    if (item && keys[item.index]) openDashboardDayDetail(keys[item.index]);
+    if (!isFinanceChart && item && keys[item.index]) openDashboardDayDetail(keys[item.index]);
   };
   const common = {
     responsive: true, maintainAspectRatio: false,
-    interaction: { mode: "nearest", intersect: true }, onClick: onChartClick,
+    interaction: { mode: "nearest", intersect: true }, ...(isFinanceChart ? {} : { onClick: onChartClick }),
     plugins: {
       legend: { display: false },
       tooltip: { backgroundColor: "#3b211a", padding: 11, titleFont: { family: "DM Sans", size: 10 }, bodyFont: { family: "DM Sans", size: 10 }, callbacks: { title: dateTitle } }
@@ -5167,9 +5270,10 @@ function mountDashboardCharts() {
 
   const revenueCanvas = $("#dashboard-revenue-chart");
   if (revenueCanvas && profile?.role === "superadmin") {
-    const revenueTotal = sumBy(rangeTransactions, "total");
+    const revenueTotal = sumBy(rangeTransactions, "total") + sumBy(rangeManualRevenue, "omzet");
     const allocation = summarizeRevenueAllocation(rangeTransactions);
-    const kalapProfit = allocation.partnerCommission;
+    const kalapProfit = allocation.partnerCommission + sumBy(rangeManualRevenue, "kalapProfit");
+    const partnerShareTotal = allocation.partnerShare + sumBy(rangeManualRevenue, "partnerTransfer");
     const centerText = {
       id: "kalap-revenue-center-text",
       afterDraw(chart) {
@@ -5199,8 +5303,8 @@ function mountDashboardCharts() {
     const doughnut = new Chart(revenueCanvas, {
       type: "doughnut",
       data: {
-        labels: ["Keuntungan KALAP (20%)", "Bagian mitra (80%)"],
-        datasets: [{ data: [allocation.partnerCommission, allocation.partnerShare], backgroundColor: ["#E00000", "#FFA97B"], borderColor: "#FFFFFF", borderWidth: 3, hoverOffset: 6 }]
+        labels: ["Keuntungan KALAP", "Bagian mitra"],
+        datasets: [{ data: [kalapProfit, partnerShareTotal], backgroundColor: ["#E00000", "#FFA97B"], borderColor: "#FFFFFF", borderWidth: 3, hoverOffset: 6 }]
       },
       options: {
         responsive: true, maintainAspectRatio: false, cutout: "68%",
@@ -5453,10 +5557,7 @@ function renderStockPage() {
   const stockColumn = catalogOnly ? "" : "<th>Stok</th>";
   const stockCell = menu => catalogOnly ? "" : `<td><strong>${integer(menuStockForDate(menu))}</strong></td>`;
   const emptyColspan = catalogOnly ? (profile.role === "superadmin" ? 6 : 5) : (profile.role === "superadmin" ? 7 : 6);
-  const fullResetAction = catalogOnly
-    ? `<button type="button" class="btn btn-danger" id="reset-entire-system">Reset seluruh sistem</button>`
-    : "";
-  return `${pageHeading(catalogOnly ? "Menu & persediaan" : "Pemantauan stok", catalogOnly ? "Kelola daftar menu, mitra, harga, dan status menu KALAP." : "Pantau daftar menu dan ketersediaan stok hari ini.", fullResetAction)}
+  return `${pageHeading(catalogOnly ? "Menu & persediaan" : "Pemantauan stok", catalogOnly ? "Kelola daftar menu, mitra, harga, dan status menu KALAP." : "Pantau daftar menu dan ketersediaan stok hari ini.")}
     ${stats}
     <section class="panel">
       ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="menu-export-actions">${catalogOnly ? '<button class="btn btn-light" data-export-menus>Ekspor Semua Menu (CSV)</button><button class="btn btn-primary" data-export-today-menus-pdf>Ekspor Menu Tersedia Hari Ini (PDF)</button><button class="btn btn-primary" data-export-active-menus-pdf>Ekspor Menu Aktif (PDF)</button><button class="btn btn-danger" data-export-inactive-menus-pdf>Ekspor Menu Nonaktif (PDF)</button>' : '<button class="btn btn-light" data-export-menus>Ekspor Semua Menu (CSV)</button>'}</div>`)}
@@ -5535,7 +5636,8 @@ function renderProfilePage() {
     </section><section class="panel">${panelHeader("Keamanan akun", "Informasi perubahan kredensial")}
       <div class="summary-list"><div class="summary-row"><span>Email login</span><strong>${escapeHtml(currentUser.email || "—")}</strong></div><div class="summary-row"><span>Role</span><strong>${ROLE_LABELS[profile.role]}</strong></div><div class="summary-row"><span>Perubahan sandi terakhir</span><strong>${profile.passwordChangedAt ? `${formatDate(profile.passwordChangedAt)} ${formatTime(profile.passwordChangedAt)}` : "Belum tercatat"}</strong></div></div>
       <div class="profile-security-note" style="margin-top:14px">Password tidak ditampilkan atau disimpan sebagai teks biasa. Setelah berhasil mengganti password, Admin dapat melihat nama akun dan waktu perubahan sandi di menu Akun Pengguna.</div>
-    </section></div>`;
+    </section></div>
+    ${profile.role === "superadmin" ? `<section class="panel" style="margin-top:15px;border:1px solid #f0c7c7"><div class="panel-header"><div><h3 class="panel-title">Zona berbahaya</h3><div class="panel-subtitle">Reset seluruh sistem menghapus data operasional sesuai mekanisme reset yang sudah tersedia. Data master menu dan mitra tetap dipertahankan.</div></div><button type="button" class="btn btn-danger" id="reset-entire-system">Reset seluruh sistem</button></div></section>` : ""}`;
 }
 
 function financeRangeControls() {
@@ -5625,7 +5727,7 @@ function renderMonthlyBookSection() {
       ? `<div class="monthly-book-note">${escapeHtml(manualCashBookError)}</div>`
       : `<div class="table-wrap manual-cash-book-table-wrap"><table class="manual-cash-book-table"><thead><tr><th>Tanggal / judul</th><th>Keterangan</th><th>Pemasukan</th><th>Pengeluaran</th><th>Selisih (jenis dan nominal)</th><th>Total saldo</th>${canManage ? "<th>Aksi</th>" : ""}</tr></thead><tbody>${tableRows || `<tr><td colspan="${canManage ? 7 : 6}" class="table-empty">Belum ada catatan manual untuk bulan ${escapeHtml(monthLabel)}.</td></tr>`}</tbody></table></div>`;
   return `<section class="panel monthly-book-panel manual-cash-book-panel">
-    ${panelHeader("Pembukuan Manual", "Isi jenis selisih (Plus/Minus) dan nominalnya secara terpisah agar nilai selisih terlihat jelas.")}
+    ${panelHeader("Pembukuan Manual", "Isi jenis selisih (Plus/Minus) dan nominalnya secara terpisah agar nilai selisih terlihat jelas.", `<button type="button" class="btn btn-light" id="print-manual-cash-book-pdf">Cetak / Simpan PDF</button>`)}
     <div class="monthly-book-toolbar">
       <label for="finance-book-month">Bulan pembukuan<input type="month" id="finance-book-month" value="${escapeHtml(monthKey)}" max="${jakartaMonthKey(new Date())}"></label>
       <span class="manual-cash-book-month-title">PEMBUKUAN BULAN ${escapeHtml(monthLabel.toLocaleUpperCase("id-ID"))}</span>
@@ -5638,20 +5740,110 @@ function renderMonthlyBookSection() {
   </section>`;
 }
 
+function renderManualRevenueSection(fromKey, toKey) {
+  const visibleRows = store.financeManualRevenue.filter(row =>
+    String(row.dateKey || "") >= fromKey && String(row.dateKey || "") <= toKey
+  );
+  const today = jakartaDateKey(new Date());
+  const defaultDate = today >= fromKey && today <= toKey ? today : fromKey;
+  const totalOmzet = sumBy(visibleRows, "omzet");
+  const totalPartnerTransfer = sumBy(visibleRows, "partnerTransfer");
+  const totalKalapProfit = sumBy(visibleRows, "kalapProfit");
+  const rowsMarkup = visibleRows.map(row => `<tr>
+    <td><strong>${escapeHtml(formatDate(dateFromKey(row.dateKey), { day: "numeric", month: "short", year: "numeric" }))}</strong></td>
+    <td class="manual-cash-book-number"><strong>${money(row.omzet || 0)}</strong></td>
+    <td class="manual-cash-book-number">${money(row.partnerTransfer || 0)}</td>
+    <td class="manual-cash-book-number">${money(row.kalapProfit || 0)}</td>
+    <td>${escapeHtml(row.createdByName || "—")}</td>
+  </tr>`).join("");
+  const rowsTable = financeManualRevenueLoading
+    ? `<div class="monthly-book-note">Memuat catatan omzet manual...</div>`
+    : `<div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Omzet</th><th>Transfer ke mitra</th><th>Keuntungan KALAP</th><th>Diinput oleh</th></tr></thead><tbody>${rowsMarkup || `<tr><td colspan="5" class="table-empty">Belum ada omzet manual pada rentang tanggal ini.</td></tr>`}</tbody></table></div>`;
+  const formMarkup = profile?.role === "superadmin" ? `
+    <form id="manual-revenue-form" class="manual-cash-book-form">
+      <div class="manual-cash-book-form-heading"><div><strong>Input omzet manual</strong><span>Untuk penjualan yang dicatat di luar POS. Data tersimpan terpisah dan ikut dihitung pada laporan serta grafik.</span></div></div>
+      <div class="manual-cash-book-fields">
+        <label class="manual-cash-book-field">Tanggal penjualan<input type="date" name="dateKey" min="${escapeHtml(fromKey)}" max="${escapeHtml(toKey)}" value="${escapeHtml(defaultDate)}" required></label>
+        <label class="manual-cash-book-field">Total omzet (Rp)<input name="omzet" type="text" inputmode="numeric" data-money-input placeholder="Contoh: 1.500.000" required></label>
+        <label class="manual-cash-book-field">Transfer ke mitra (Rp)<input name="partnerTransfer" type="text" inputmode="numeric" data-money-input placeholder="Contoh: 1.200.000" required></label>
+        <label class="manual-cash-book-field">Keuntungan KALAP (Rp)<input name="kalapProfit" type="text" inputmode="numeric" data-money-input placeholder="Contoh: 300.000" required></label>
+      </div>
+      <div class="manual-cash-book-form-actions"><button type="submit" class="btn btn-primary">Simpan omzet manual</button></div>
+      <div class="helper-text">Tanggal input harus berada di dalam rentang laporan Keuangan yang sedang dipilih. Angka yang dimasukkan akan ditambahkan ke rekap; jangan masukkan penjualan yang sudah tercatat di POS agar tidak terhitung dua kali.</div>
+    </form>` : `<div class="monthly-book-note">Pencatatan omzet manual hanya dapat dilakukan oleh Superadmin.</div>`;
+  return `<section class="panel" style="margin-bottom:15px">
+    ${panelHeader("Pencatatan omzet manual", "Catat omzet, transfer mitra, dan keuntungan KALAP untuk penjualan di luar POS.")}
+    ${formMarkup}
+    <div class="manual-cash-book-summary">
+      <article><small>Total omzet manual</small><strong>${money(totalOmzet)}</strong></article>
+      <article><small>Total transfer mitra</small><strong>${money(totalPartnerTransfer)}</strong></article>
+      <article><small>Total keuntungan KALAP</small><strong>${money(totalKalapProfit)}</strong></article>
+    </div>
+    <div class="manual-cash-book-records-heading"><strong>Riwayat input manual</strong><span>${integer(visibleRows.length)} catatan</span></div>
+    ${rowsTable}
+  </section>`;
+}
+
+async function saveManualRevenueEntry(event) {
+  event.preventDefault();
+  if (profile?.role !== "superadmin") return toast("Hanya Superadmin yang dapat mencatat omzet manual.", "error");
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const data = Object.fromEntries(new FormData(form));
+  const dateKey = String(data.dateKey || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return toast("Pilih tanggal penjualan yang valid.", "error");
+  if (dateKey < financeFromDate || dateKey > financeToDate) {
+    return toast("Tanggal input harus berada di dalam rentang laporan Keuangan yang sedang dipilih.", "error");
+  }
+  const omzet = parseMoneyInput(data.omzet);
+  const partnerTransfer = parseMoneyInput(data.partnerTransfer);
+  const kalapProfit = parseMoneyInput(data.kalapProfit);
+  if (!Number.isSafeInteger(omzet) || omzet <= 0
+    || !Number.isSafeInteger(partnerTransfer) || partnerTransfer < 0
+    || !Number.isSafeInteger(kalapProfit) || kalapProfit < 0) {
+    return toast("Periksa kembali nominal. Omzet harus lebih dari nol dan nominal lainnya tidak boleh negatif.", "error");
+  }
+  const actorName = profile.displayName || profile.name || currentUser?.email || "Superadmin";
+  setBusy(button, true, "Menyimpan...");
+  try {
+    await addDoc(collection(db, "manualRevenueEntries"), {
+      dateKey,
+      monthKey: dateKey.slice(0, 7),
+      omzet,
+      partnerTransfer,
+      kalapProfit,
+      source: "manual",
+      createdAt: serverTimestamp(),
+      createdByUid: profile.uid,
+      createdByName: actorName
+    });
+    toast("Omzet manual berhasil disimpan dan ditambahkan ke laporan Keuangan.", "success");
+    form.reset();
+    const dateInput = form.elements.namedItem("dateKey");
+    if (dateInput) dateInput.value = dateKey;
+  } catch (error) {
+    console.error("Manual revenue save failed", error);
+    toast(`Omzet manual gagal disimpan: ${friendlyError(error)}`, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 function renderFinancePage() {
   const fromKey = financeFromDate || jakartaDateKey(new Date());
   const toKey = financeToDate || fromKey;
-  const txs = store.financeTransactions.filter(row => row.status !== "cancelled" && dayKeyFromTimestamp(row.createdAt) >= fromKey && dayKeyFromTimestamp(row.createdAt) <= toKey);
-  const omzet = sumBy(txs, "total");
+  const txs = store.financeTransactions.filter(row => row.status !== "cancelled"
+    && dayKeyFromTimestamp(row.createdAt) >= fromKey && dayKeyFromTimestamp(row.createdAt) <= toKey);
+  const manualRows = store.financeManualRevenue.filter(row =>
+    String(row.dateKey || "") >= fromKey && String(row.dateKey || "") <= toKey);
+  const manualOmzet = sumBy(manualRows, "omzet");
+  const omzet = sumBy(txs, "total") + manualOmzet;
   const soldQty = txs.reduce((sum, tx) => sum + (tx.items || []).reduce((qty, item) => qty + Number(item.qty || 0), 0), 0);
-  const paymentBreakdown = { cash: 0, qris: 0, transfer: 0, kalap_operational: 0 };
   const allocation = summarizeRevenueAllocation(txs);
-  const partnerCommission = allocation.partnerCommission;
-  const partnerShare = allocation.partnerShare;
+  const partnerCommission = allocation.partnerCommission + sumBy(manualRows, "kalapProfit");
+  const partnerShare = allocation.partnerShare + sumBy(manualRows, "partnerTransfer");
   const menuKeys = new Set();
   for (const tx of txs) {
-    const method = String(tx.paymentMethod || "cash").toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(paymentBreakdown, method)) paymentBreakdown[method] += Number(tx.total || 0);
     for (const item of tx.items || []) menuKeys.add(String(item.menuId || item.name || "unknown"));
   }
   const fromText = formatDate(dateFromKey(fromKey), { day: "numeric", month: "long", year: "numeric" });
@@ -5660,14 +5852,16 @@ function renderFinancePage() {
 
   return `${pageHeading("Keuangan", `Laporan omzet, pendapatan KALAP, dan pembagian hasil pada ${dateText}.`, financeRangeControls())}
     <section class="stats-grid">
-      ${statCard("Omzet penjualan", money(omzet), "↗", `${integer(txs.length)} transaksi selesai`)}
-      ${statCard("Keuntungan KALAP", money(partnerCommission), "％", "Komisi 20% dari penjualan menu mitra")}
-      ${statCard("Bagian mitra", money(partnerShare), "◉", "80% dari penjualan menu mitra")}
-      ${statCard("Unit terjual", `${integer(soldQty)} unit`, "▣", "Jumlah semua item transaksi")}
-      ${statCard("Menu terjual", integer(menuKeys.size), "▤", "Jumlah jenis menu yang terjual")}
+      ${statCard("Omzet penjualan", money(omzet), "↗", `${integer(txs.length)} transaksi POS · ${integer(manualRows.length)} input manual`)}
+      ${statCard("Keuntungan KALAP", money(partnerCommission), "％", "Komisi POS + keuntungan dari input manual")}
+      ${statCard("Bagian mitra", money(partnerShare), "◉", "Bagian POS + transfer mitra dari input manual")}
+      ${statCard("Unit terjual", `${integer(soldQty)} unit`, "▣", "Jumlah item dari transaksi POS")}
+      ${statCard("Menu terjual", integer(menuKeys.size), "▤", "Jumlah jenis menu dari transaksi POS")}
     </section>
-    ${renderMonthlyBookSection()}
-    <section class="panel">${panelHeader("Rincian pembayaran", `Metode pembayaran pada ${dateText}`)}<div class="summary-list"><div class="summary-row"><span>Tunai</span><strong>${money(paymentBreakdown.cash)}</strong></div><div class="summary-row"><span>QRIS</span><strong>${money(paymentBreakdown.qris)}</strong></div><div class="summary-row"><span>Transfer</span><strong>${money(paymentBreakdown.transfer)}</strong></div><div class="summary-row"><span>Operasional</span><strong>${money(paymentBreakdown.kalap_operational)}</strong></div><div class="summary-divider"></div><div class="summary-row"><span>Keuntungan KALAP (20%)</span><strong>${money(partnerCommission)}</strong></div><div class="summary-row"><span>Bagian mitra (80%)</span><strong>${money(partnerShare)}</strong></div></div></section>`;
+    <section class="panel" style="margin-bottom:15px">${panelHeader("Grafik penjualan", `Omzet harian pada ${dateText}`)}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div></section>
+    <section class="panel" style="margin-bottom:15px">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${dateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Grafik menggabungkan transaksi POS dan pencatatan omzet manual. Nilai transfer mitra serta keuntungan KALAP dari input manual masuk ke masing-masing bagian.</div></section>
+    ${renderManualRevenueSection(fromKey, toKey)}
+    ${renderMonthlyBookSection()}`;
 }
 function renderClosingPage() {
   const closedDays=store.dailyClosings.filter(row=>row.status==="closed");
@@ -6220,6 +6414,8 @@ function attachPageEvents() {
     renderPage();
   });
   $("#manual-cash-book-form")?.addEventListener("submit", saveManualCashBookEntry);
+  $("#manual-revenue-form")?.addEventListener("submit", saveManualRevenueEntry);
+  $("#print-manual-cash-book-pdf")?.addEventListener("click", printManualCashBookPdf);
   $("#manual-cash-book-difference-sign")?.addEventListener("change", updateManualCashBookDifferencePreview);
   $("#manual-cash-book-difference-amount")?.addEventListener("input", updateManualCashBookDifferencePreview);
   updateManualCashBookDifferencePreview();
