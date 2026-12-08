@@ -1335,7 +1335,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocFromCache, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, query, where,
+  collection, collectionGroup, doc, getDoc, getDocFromCache, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, query, where,
   orderBy, limit, Timestamp, addDoc, setDoc, updateDoc, deleteDoc, runTransaction, writeBatch, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
@@ -2495,7 +2495,7 @@ async function callApi(name, payload = {}) {
     if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
     const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
     if (paymentMethod === "kalap_operational" && !operationalNote) throw new Error("Catatan penggunaan operasional wajib diisi.");
-    if (!Array.isArray(payload.items) || payload.items.length < 1 || payload.items.length > 50) throw new Error("Keranjang transaksi tidak valid.");
+    if (!Array.isArray(payload.items) || payload.items.length < 1) throw new Error("Keranjang transaksi tidak valid.");
     const quantities = new Map();
     for (const item of payload.items) {
       const menuId = String(item.menuId || "");
@@ -2503,7 +2503,6 @@ async function callApi(name, payload = {}) {
       if (!menuId || !Number.isInteger(qty) || qty < 1 || qty > 1000) throw new Error("Jumlah menu tidak valid.");
       quantities.set(menuId, (quantities.get(menuId) || 0) + qty);
     }
-    if (quantities.size > 10) throw new Error("Satu transaksi maksimal 10 jenis menu. Pisahkan menjadi beberapa transaksi.");
     const menuIds = [...quantities.keys()];
     const menuRefs = menuIds.map(id => doc(db, "menus", id));
     const saleRef = doc(collection(db, "transactions"));
@@ -2557,6 +2556,8 @@ async function callApi(name, payload = {}) {
         group.total += item.subtotal; group.qty += item.qty;
         group.items.push({ menuId: item.menuId, name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal });
       }
+      const estimatedWrites = 2 + (prepared.length * 2) + groups.size;
+      if (estimatedWrites > 500) throw new Error("Jumlah jenis menu melebihi kapasitas satu transaksi aman di Firestore. Kurangi jumlah jenis menu agar transaksi dapat diproses tanpa terpotong.");
       const partnerSaleIds = [...groups.values()].map(group => group.ref.id);
       tx.set(saleRef, { transactionCode: code, items: storedItems,
         movementIds: movementRefs.map(ref => ref.id), cashflowId: cashflowRef.id, partnerSaleIds,
@@ -2615,7 +2616,7 @@ async function callApi(name, payload = {}) {
     }
 
     const menuItems = Array.isArray(firstSale.items) ? firstSale.items : [];
-    if (!menuItems.length || menuItems.length > 10) throw new Error("Rincian item transaksi tidak valid atau melebihi batas pembatalan aman.");
+    if (!menuItems.length) throw new Error("Rincian item transaksi tidak valid.");
     const businessDate = String(firstSale.businessDate || dayKeyFromTimestamp(firstSale.createdAt) || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) throw new Error("Tanggal transaksi tidak valid. Hubungi Admin untuk pemeriksaan manual.");
 
@@ -2637,6 +2638,8 @@ async function callApi(name, payload = {}) {
       const legacyPartnerSales = await getDocs(query(collection(db, "partnerSales"), where("transactionId", "==", transactionId)));
       partnerSaleRefs.push(...legacyPartnerSales.docs.map(row => doc(db, "partnerSales", row.id)));
     }
+    const estimatedCancelWrites = 1 + (menuItems.length * 2) + cashflowRefs.length + partnerSaleRefs.length;
+    if (estimatedCancelWrites > 500) throw new Error("Rincian transaksi melebihi kapasitas aman pembatalan Firestore. Hubungi Admin untuk penanganan transaksi ini.");
 
     const closingRef = doc(db, "dailyClosings", businessDate);
     const stockBusinessDate = jakartaDateKey(new Date());
@@ -5647,7 +5650,7 @@ function renderAccountsPage() {
   return `${pageHeading("Akun pengguna", "Buat akun dan kelola akses staf. Kata sandi tidak pernah ditampilkan; perubahan sandi dicatat waktunya.", `<span class="status neutral">${integer(store.users.length)} akun</span>`)}
     <div class="content-grid"><section class="panel">${panelHeader("Buat akun baru", "Akun dibuat oleh Admin melalui Firebase Authentication")}<form id="create-user-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" maxlength="80" required placeholder="Nama pengguna"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi awal</label><input name="password" type="password" minlength="8" required placeholder="Minimal 8 karakter"><div class="helper-text">Gunakan minimal 8 karakter. Firebase Authentication tidak menerima sandi 4 karakter; batas minimum resminya 6 karakter.</div></div><div class="form-field"><label>Role akun</label><select name="role" required><option value="spv">SPV</option><option value="cashier">Kasir</option></select></div><div class="form-actions"><button class="btn btn-primary" type="submit">Buat akun</button></div></form></section>
     <section class="panel">${panelHeader("Hak akses tiap role", "Ringkasan pembagian kewenangan")}<div class="summary-list"><div class="summary-row"><span><strong>Admin</strong></span><span>Semua fitur & pengaturan</span></div><div class="summary-row"><span><strong>SPV</strong></span><span>Dashboard, POS, transaksi, stok</span></div><div class="summary-row"><span><strong>Kasir</strong></span><span>POS & riwayat transaksi</span></div><div class="summary-divider"></div><div class="helper-text">Akun Mitra dibuat melalui menu Manajemen Mitra agar akun login dan rekening tersimpan dalam satu proses.</div></div></section></div>
-    <section class="panel">${panelHeader("Akun terdaftar", `${integer(filteredUsers.length)} dari ${integer(store.users.length)} akun`)}<div class="table-toolbar"><input id="accounts-search" type="search" value="${escapeHtml(accountsSearchQuery)}" placeholder="Cari nama, email, atau role akun..." aria-label="Cari akun pengguna"></div><div class="table-wrap"><table><thead><tr><th>Nama / email</th><th>Role</th><th>Terakhir ubah sandi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="table-empty">${q ? "Tidak ada akun yang cocok dengan pencarian." : "Belum ada akun lain."}</td></tr>`}</tbody></table></div><div class="pagination-row"><span class="helper-text">${showing} · Halaman ${accountsCurrentPage} dari ${pages} · 7 akun per halaman</span><div class="page-buttons"><button type="button" data-account-page="prev" ${accountsCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-account-page="next" ${accountsCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div><div class="profile-security-note" style="margin-top:13px"><strong>Catatan keamanan:</strong> Password asli tidak dapat dibaca Admin. Gunakan reset sandi atau minta staf mengganti sandi melalui Profil Saya. Penghapusan akun menghapus profil akses dari Firestore sehingga akun tidak dapat masuk ke aplikasi. Identitas Firebase Authentication terpisah hanya dapat dihapus melalui Admin SDK/server; riwayat transaksi tetap dipertahankan sebagai arsip keuangan.</div></section>`;
+    <section class="panel">${panelHeader("Akun terdaftar", `${integer(filteredUsers.length)} dari ${integer(store.users.length)} akun`)}<div class="table-toolbar"><input id="accounts-search" type="search" value="${escapeHtml(accountsSearchQuery)}" placeholder="Cari nama, email, atau role akun..." aria-label="Cari akun pengguna"></div><div class="table-wrap"><table><thead><tr><th>Nama / email</th><th>Role</th><th>Terakhir ubah sandi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="table-empty">${q ? "Tidak ada akun yang cocok dengan pencarian." : "Belum ada akun lain."}</td></tr>`}</tbody></table></div><div class="pagination-row"><span class="helper-text">${showing} · Halaman ${accountsCurrentPage} dari ${pages} · 7 akun per halaman</span><div class="page-buttons"><button type="button" data-account-page="prev" ${accountsCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-account-page="next" ${accountsCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div><div class="profile-security-note" style="margin-top:13px"><strong>Catatan keamanan:</strong> Password asli tidak dapat dibaca Admin. Gunakan reset sandi atau minta staf mengganti sandi melalui Profil Saya. Penghapusan akun menghapus profil akses Firestore sehingga akun tidak dapat masuk ke aplikasi. Untuk akun Mitra, data operasional dan baris transaksi yang terkait Mitra ikut dihapus, sedangkan item Mitra lain pada transaksi campuran tetap dipertahankan. Identitas Firebase Authentication terpisah hanya dapat dihapus melalui Admin SDK/server.</div></section>`;
 }
 
 function renderProfilePage() {
@@ -7275,31 +7278,274 @@ async function archiveAndDeleteMenuRecord(menuId, reason = "Menu dihapus dari ka
   });
 }
 
-async function archiveAndDeletePartnerRecords(partnerId, reason = "Mitra dihapus dari KALAP.") {
-  requireRole("superadmin");
-  const menusSnap = await getDocs(query(collection(db, "menus"), where("partnerId", "==", partnerId), limit(2000)));
-  for (const menuSnap of menusSnap.docs) {
-    await archiveAndDeleteMenuRecord(menuSnap.id, `Menu diarsipkan karena mitra ${partnerId} dihapus.`);
+async function queryPartnerDocs(collectionName, partnerId) {
+  return getDocs(query(collection(db, collectionName), where("partnerId", "==", partnerId)));
+}
+
+async function queryPartnerRelatedDocs(collectionName, partnerId, partnerName) {
+  const reads = [getDocs(query(collection(db, collectionName), where("partnerId", "==", partnerId)))];
+  if (partnerName) reads.push(getDocs(query(collection(db, collectionName), where("partnerName", "==", partnerName))));
+  const snapshots = await Promise.all(reads);
+  const unique = new Map();
+  snapshots.forEach(snapshot => snapshot.docs.forEach(item => {
+    const data = item.data();
+    const exactPartnerMatch = String(data.partnerId || "") === partnerId;
+    const legacyNameMatch = !String(data.partnerId || "").trim()
+      && String(data.partnerName || "").trim() === partnerName;
+    if (exactPartnerMatch || legacyNameMatch) unique.set(item.ref.path, item);
+  }));
+  return { docs: [...unique.values()], size: unique.size };
+}
+
+async function queryPartnerSummaryDocs(partnerId, partnerName) {
+  const reads = [getDocs(query(collectionGroup(db, "partnerSummaries"), where("partnerId", "==", partnerId)))];
+  if (partnerName) reads.push(getDocs(query(collectionGroup(db, "partnerSummaries"), where("partnerName", "==", partnerName))));
+  const snapshots = await Promise.all(reads);
+  const unique = new Map();
+  snapshots.forEach(snapshot => snapshot.docs.forEach(item => {
+    const data = item.data();
+    const exactPartnerMatch = String(data.partnerId || "") === partnerId;
+    const legacyNameMatch = !String(data.partnerId || "").trim()
+      && String(data.partnerName || "").trim() === partnerName;
+    if (exactPartnerMatch || legacyNameMatch) unique.set(item.ref.path, item);
+  }));
+  return { docs: [...unique.values()], size: unique.size };
+}
+
+async function queryMenuLinkedDocs(collectionName, menuIds) {
+  const uniqueIds = [...new Set(menuIds.map(id => String(id || "").trim()).filter(Boolean))];
+  const snapshots = [];
+  // Firestore `in` queries accept up to 30 values; batches of 10 remain compatible
+  // with older deployed Firestore query limits and avoid unnecessarily broad reads.
+  for (let offset = 0; offset < uniqueIds.length; offset += 10) {
+    const ids = uniqueIds.slice(offset, offset + 10);
+    if (!ids.length) continue;
+    snapshots.push(await getDocs(query(collection(db, collectionName), where("menuId", "in", ids))));
   }
-  const partnerRef = doc(db, "partners", partnerId);
-  const archiveRef = doc(db, "partnerArchives", partnerId);
-  await runTransaction(db, async tx => {
-    const partnerSnap = await tx.get(partnerRef);
-    const archiveSnap = await tx.get(archiveRef);
-    if (!partnerSnap.exists()) return;
-    if (!archiveSnap.exists()) {
-      tx.set(archiveRef, {
-        ...partnerSnap.data(),
-        ...(store.partners.find(item => item.id === partnerId)?.linkedUserUid
-          ? { linkedUserUid: store.partners.find(item => item.id === partnerId).linkedUserUid }
-          : {}),
-        originalPartnerId: partnerId, active: false,
-        archivedAt: serverTimestamp(), archivedBy: profile.uid,
-        archiveReason: reason
-      });
-    }
-    tx.delete(partnerRef);
+  const unique = new Map();
+  snapshots.forEach(snapshot => snapshot.docs.forEach(item => unique.set(item.ref.path, item)));
+  return [...unique.values()];
+}
+
+async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], partnerNameHint = "") {
+  requireRole("superadmin");
+  const normalizedPartnerId = String(partnerId || "").trim();
+  if (!normalizedPartnerId) throw new Error("ID Mitra tidak valid.");
+
+  const partnerRef = doc(db, "partners", normalizedPartnerId);
+  const partnerSnap = await getDoc(partnerRef);
+  const linkedUserUid = partnerSnap.exists() ? String(partnerSnap.data().linkedUserUid || "") : "";
+  const partnerName = String(partnerSnap.exists() ? partnerSnap.data().name || partnerNameHint : partnerNameHint || "").trim();
+  let legacyPartnerName = partnerName;
+  if (partnerName) {
+    const [sameNamePartners, sameNameArchives] = await Promise.all([
+      getDocs(query(collection(db, "partners"), where("name", "==", partnerName))),
+      getDocs(query(collection(db, "partnerArchives"), where("name", "==", partnerName)))
+    ]);
+    const ambiguousName = [...sameNamePartners.docs, ...sameNameArchives.docs]
+      .some(item => item.id !== normalizedPartnerId);
+    if (ambiguousName) legacyPartnerName = "";
+  }
+
+  const [usersSnap, menusSnap, menuArchivesSnap, partnerSalesSnap, movementsByPartnerSnap,
+    requestsByPartnerSnap, locksByPartnerSnap, labelsByPartnerSnap, payoutsSnap, summariesSnap] = await Promise.all([
+    queryPartnerDocs("users", normalizedPartnerId),
+    queryPartnerRelatedDocs("menus", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("menuArchives", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("partnerSales", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("stockMovements", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("stockRequests", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("stockRequestLocks", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("labelPrintRequests", normalizedPartnerId, legacyPartnerName),
+    queryPartnerRelatedDocs("partnerPayouts", normalizedPartnerId, legacyPartnerName),
+    queryPartnerSummaryDocs(normalizedPartnerId, legacyPartnerName)
+  ]);
+
+  const userDocs = new Map(usersSnap.docs
+    .filter(item => item.data().role === "partner" && String(item.data().partnerId || "") === normalizedPartnerId)
+    .map(item => [item.ref.path, item]));
+  const additionalUserIds = [...new Set([...extraUserIds, linkedUserUid].filter(Boolean))];
+  for (const userId of additionalUserIds) {
+    const userRef = doc(db, "users", String(userId));
+    if (userDocs.has(userRef.path)) continue;
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) continue;
+    const userData = userSnap.data();
+    const belongsToPartner = userData.role === "partner"
+      && (String(userData.partnerId || "") === normalizedPartnerId
+        || (!userData.partnerId && String(userId) === linkedUserUid));
+    if (belongsToPartner) userDocs.set(userRef.path, userSnap);
+  }
+
+  const menuIds = new Set([
+    ...menusSnap.docs.map(item => item.id),
+    ...menuArchivesSnap.docs.map(item => item.id)
+  ]);
+  partnerSalesSnap.docs.forEach(item => {
+    (Array.isArray(item.data().items) ? item.data().items : []).forEach(line => {
+      if (line?.menuId) menuIds.add(String(line.menuId));
+    });
   });
+  movementsByPartnerSnap.docs.forEach(item => {
+    if (item.data().menuId) menuIds.add(String(item.data().menuId));
+  });
+  const menuIdList = [...menuIds];
+
+  const [movementsByMenu, requestsByMenu, labelsByMenu, menuLocks] = await Promise.all([
+    queryMenuLinkedDocs("stockMovements", menuIdList),
+    queryMenuLinkedDocs("stockRequests", menuIdList),
+    queryMenuLinkedDocs("labelPrintRequests", menuIdList),
+    Promise.all(menuIdList.map(menuId => getDoc(doc(db, "stockRequestLocks", menuId))))
+  ]);
+
+  const movementDocs = new Map();
+  [...movementsByPartnerSnap.docs, ...movementsByMenu].forEach(item => movementDocs.set(item.ref.path, item));
+  const requestDocs = new Map();
+  [...requestsByPartnerSnap.docs, ...requestsByMenu].forEach(item => requestDocs.set(item.ref.path, item));
+  const labelDocs = new Map();
+  [...labelsByPartnerSnap.docs, ...labelsByMenu].forEach(item => labelDocs.set(item.ref.path, item));
+  const lockDocs = new Map();
+  [...locksByPartnerSnap.docs, ...menuLocks.filter(item => item.exists())].forEach(item => lockDocs.set(item.ref.path, item));
+
+  const deletedMovementIds = new Set([...movementDocs.values()].map(item => item.id));
+  const deletedPartnerSaleIds = new Set(partnerSalesSnap.docs.map(item => item.id));
+  const transactionIds = new Set();
+  [...movementDocs.values(), ...partnerSalesSnap.docs].forEach(item => {
+    const transactionId = String(item.data().transactionId || "").trim();
+    if (transactionId) transactionIds.add(transactionId);
+  });
+
+  const deleteRefs = new Map();
+  const updateOps = new Map();
+  const addDelete = ref => { if (ref) deleteRefs.set(ref.path, ref); };
+  const addUpdate = (ref, data) => { if (ref) updateOps.set(ref.path, { ref, data }); };
+
+  // Remove partner-owned operational records, including legacy records that only
+  // retain a menuId instead of partnerId.
+  [
+    ...menusSnap.docs, ...menuArchivesSnap.docs, ...requestDocs.values(),
+    ...lockDocs.values(), ...movementDocs.values(), ...partnerSalesSnap.docs,
+    ...payoutsSnap.docs, ...labelDocs.values(), ...summariesSnap.docs
+  ].forEach(item => addDelete(item.ref));
+
+  // A POS transaction can contain items from multiple partners. Remove only this
+  // partner's lines and preserve other partners' lines and their financial totals.
+  for (const transactionId of transactionIds) {
+    const saleRef = doc(db, "transactions", transactionId);
+    const saleSnap = await getDoc(saleRef);
+    if (!saleSnap.exists()) continue;
+    const sale = saleSnap.data();
+    const saleItems = Array.isArray(sale.items) ? sale.items : [];
+    const isPartnerLine = item => String(item?.partnerId || "") === normalizedPartnerId
+      || menuIds.has(String(item?.menuId || ""))
+      || deletedMovementIds.has(String(item?.movementId || ""));
+    const remainingItems = saleItems.filter(item => !isPartnerLine(item));
+    const removedItems = saleItems.filter(isPartnerLine);
+    const cashflowRefs = [];
+
+    if (sale.cashflowId) {
+      const cashflowRef = doc(db, "cashflows", String(sale.cashflowId));
+      const cashflowSnap = await getDoc(cashflowRef);
+      if (cashflowSnap.exists()) cashflowRefs.push(cashflowSnap);
+    }
+    if (!cashflowRefs.length) {
+      const legacyCashflows = await getDocs(query(collection(db, "cashflows"), where("transactionId", "==", transactionId)));
+      cashflowRefs.push(...legacyCashflows.docs);
+    }
+
+    if (remainingItems.length) {
+      const remainingTotal = remainingItems.reduce((sum, item) => {
+        const storedSubtotal = Number(item?.subtotal);
+        const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
+        const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
+          ? storedSubtotal : fallbackSubtotal;
+        if (!Number.isSafeInteger(subtotal) || subtotal < 0 || !Number.isSafeInteger(sum + subtotal)) {
+          throw new Error(`Total transaksi ${sale.transactionCode || transactionId} tidak valid saat menghapus data mitra.`);
+        }
+        return sum + subtotal;
+      }, 0);
+      if (remainingTotal < 1) throw new Error(`Sisa transaksi ${sale.transactionCode || transactionId} tidak memiliki total yang valid.`);
+
+      const removedMovementIds = new Set(removedItems.map(item => String(item?.movementId || "")).filter(Boolean));
+      const movementIds = Array.isArray(sale.movementIds)
+        ? sale.movementIds.filter(id => !deletedMovementIds.has(String(id)) && !removedMovementIds.has(String(id)))
+        : remainingItems.map(item => item?.movementId).filter(Boolean);
+      const partnerSaleIds = Array.isArray(sale.partnerSaleIds)
+        ? sale.partnerSaleIds.filter(id => !deletedPartnerSaleIds.has(String(id)))
+        : [];
+      const cancelMovementIds = Array.isArray(sale.cancelMovementIds)
+        ? sale.cancelMovementIds.filter(id => !deletedMovementIds.has(String(id)))
+        : undefined;
+      const saleUpdate = {
+        items: remainingItems,
+        movementIds,
+        partnerSaleIds,
+        total: remainingTotal,
+        updatedAt: serverTimestamp()
+      };
+      if (cancelMovementIds) saleUpdate.cancelMovementIds = cancelMovementIds;
+      if (String(sale.paymentMethod || "").toLowerCase() === "cash" && Number.isSafeInteger(Number(sale.amountReceived))) {
+        saleUpdate.changeAmount = Math.max(0, Number(sale.amountReceived) - remainingTotal);
+      }
+      addUpdate(saleRef, saleUpdate);
+      cashflowRefs.forEach(cashflowSnap => addUpdate(cashflowSnap.ref, { amount: remainingTotal, updatedAt: serverTimestamp() }));
+    } else {
+      addDelete(saleRef);
+      cashflowRefs.forEach(cashflowSnap => addDelete(cashflowSnap.ref));
+      if (!cashflowRefs.length) {
+        const legacyCashflows = await getDocs(query(collection(db, "cashflows"), where("transactionId", "==", transactionId)));
+        legacyCashflows.docs.forEach(item => addDelete(item.ref));
+      }
+    }
+  }
+
+  // Revoke application access first. If a later batch fails, the inactive profile
+  // and partner record remain visible so Superadmin can safely retry the cleanup.
+  const disableOps = [];
+  if (partnerSnap.exists()) disableOps.push({ ref: partnerRef });
+  for (const userSnap of userDocs.values()) {
+    if (userSnap.data().active !== false) disableOps.push({ ref: userSnap.ref });
+  }
+  for (let offset = 0; offset < disableOps.length; offset += 400) {
+    const batch = writeBatch(db);
+    disableOps.slice(offset, offset + 400).forEach(operation => batch.update(operation.ref, {
+      active: false, updatedAt: serverTimestamp(), updatedBy: profile.uid
+    }));
+    await batch.commit();
+  }
+
+  const operations = [
+    ...[...updateOps.values()].map(item => ({ type: "update", ref: item.ref, data: item.data })),
+    ...[...deleteRefs.values()].map(ref => ({ type: "delete", ref }))
+  ];
+  for (let offset = 0; offset < operations.length; offset += 400) {
+    const batch = writeBatch(db);
+    operations.slice(offset, offset + 400).forEach(operation => {
+      if (operation.type === "update") batch.update(operation.ref, operation.data);
+      else batch.delete(operation.ref);
+    });
+    await batch.commit();
+  }
+
+  // Delete access profiles and partner master/archive documents last, after every
+  // dependent Firestore record has been removed successfully.
+  const finalRefs = [
+    ...[...userDocs.values()].map(item => item.ref),
+    doc(db, "partnerArchives", normalizedPartnerId),
+    partnerRef
+  ];
+  for (let offset = 0; offset < finalRefs.length; offset += 400) {
+    const batch = writeBatch(db);
+    finalRefs.slice(offset, offset + 400).forEach(ref => batch.delete(ref));
+    await batch.commit();
+  }
+
+  return {
+    menuCount: menusSnap.size + menuArchivesSnap.size,
+    requestCount: requestDocs.size,
+    transactionCount: transactionIds.size,
+    deletedUserCount: userDocs.size
+  };
 }
 
 let legacyMenuReconcileRunning = false;
@@ -7355,60 +7601,23 @@ async function deactivatePartnerOperationalData(partnerId, reason = "Akun mitra 
 async function deleteManagedPartner(partnerId, button) {
   requireRole("superadmin");
   const partner = store.partners.find(item => item.id === partnerId);
-  if (!partner || partner.active === false) return;
+  if (!partner) return;
 
-  const menuCount = store.menus.filter(item => item.partnerId === partnerId && item.deleted !== true).length;
-  const requestCount = store.stockRequests.filter(item => item.partnerId === partnerId && ["pending", "revised"].includes(item.status)).length;
+  const menuCount = store.menus.filter(item => item.partnerId === partnerId).length;
+  const requestCount = store.stockRequests.filter(item => item.partnerId === partnerId).length;
   if (!await kalapConfirm(
-    `Hapus mitra ${partner.name} dari daftar aktif? ${menuCount} menu akan dihapus dari koleksi aktif dan diarsipkan, sementara ${requestCount} pengajuan yang belum diproses akan dibatalkan. Akun login Mitra yang terhubung juga akan dinonaktifkan. Riwayat transaksi, penjualan, stok, dan laporan lama tetap disimpan.`,
-    { title: "Hapus mitra", confirmText: "Hapus mitra", danger: true }
+    `Hapus mitra ${partner.name} secara permanen? ${menuCount} menu, ${requestCount} pengajuan, profil akun login, data stok, stiker, penjualan, pembayaran, dan ringkasan closing yang terkait akan dihapus dari Firestore. Jika transaksi juga berisi menu mitra lain, data menu mitra lain tetap dipertahankan. Penghapusan ini tidak dapat dibatalkan.`,
+    { title: "Hapus mitra permanen", confirmText: "Hapus permanen", danger: true }
   )) return;
 
   setBusy(button, true, "Menghapus...");
   try {
-    // Matikan operasional terlebih dahulu. Jika salah satu batch gagal, kartu mitra
-    // tetap ada sehingga Admin dapat mencoba lagi tanpa kehilangan referensi data.
-    await deactivatePartnerOperationalData(partnerId, "Pengajuan dibatalkan karena mitra dihapus dari daftar aktif.");
-
-    // Cari semua akun yang terhubung ke profil mitra, termasuk akun yang ditunjuk
-    // langsung oleh linkedUserUid bila field partnerId pada profil lama tidak lengkap.
-    const linkedUsers = new Map();
-    const linkedUsersSnap = await getDocs(query(collection(db, "users"), where("partnerId", "==", partnerId), limit(100)));
-    linkedUsersSnap.docs.forEach(snapshot => {
-      const data = snapshot.data();
-      if (data.role === "partner" && data.active !== false) linkedUsers.set(snapshot.id, snapshot.ref);
-    });
-    if (partner.linkedUserUid && !linkedUsers.has(partner.linkedUserUid)) {
-      const linkedUserRef = doc(db, "users", partner.linkedUserUid);
-      const linkedUserSnap = await getDoc(linkedUserRef);
-      if (linkedUserSnap.exists()) {
-        const data = linkedUserSnap.data();
-        if (data.role === "partner" && (!data.partnerId || data.partnerId === partnerId) && data.active !== false) {
-          linkedUsers.set(partner.linkedUserUid, linkedUserRef);
-        }
-      }
-    }
-
-    const userRefs = [...linkedUsers.values()];
-    for (let offset = 0; offset < userRefs.length; offset += 400) {
-      const batch = writeBatch(db);
-      userRefs.slice(offset, offset + 400).forEach(userRef => batch.update(userRef, {
-        active: false, updatedAt: serverTimestamp(), updatedBy: profile.uid
-      }));
-      await batch.commit();
-    }
-
-    await updateDoc(doc(db, "partners", partnerId), {
-      active: false, linkedUserUid: null,
-      deletedAt: serverTimestamp(), deletedBy: profile.uid,
-      updatedAt: serverTimestamp(), updatedBy: profile.uid
-    });
-    await archiveAndDeletePartnerRecords(partnerId, "Mitra dihapus melalui halaman Pengelolaan Mitra.");
+    await deletePartnerRecordsPermanently(partnerId, [], partner.name);
     partnerListCurrentPage = 1;
-    toast(`Mitra ${partner.name} dan seluruh menu operasionalnya dihapus dari koleksi aktif. Salinan data disimpan sebagai arsip.`, "success");
+    toast(`Mitra ${partner.name}, profil aksesnya, dan seluruh data Firestore yang terkait berhasil dihapus.`, "success");
     renderIfPage("partners", "accounts");
   } catch (error) {
-    toast(`Penghapusan mitra belum selesai: ${friendlyError(error)}. Periksa koneksi lalu coba lagi.`, "error");
+    toast(`Penghapusan mitra belum selesai: ${friendlyError(error)}. Akun sudah dinonaktifkan bila proses pembersihan sempat dimulai; tekan Hapus permanen lagi untuk melanjutkan.`, "error");
   } finally {
     setBusy(button, false);
   }
@@ -7424,8 +7633,8 @@ async function reconcileOrphanPartnerUsers(users) {
       const partnerSnap = await getDoc(doc(db, "partners", String(user.partnerId)));
       if (partnerSnap.exists()) continue;
       try {
-        await deleteDoc(doc(db, "users", user.id));
-        console.info(`Profil Mitra yatim ${user.id} dibersihkan karena data mitra ${user.partnerId} tidak ditemukan.`);
+        await deletePartnerRecordsPermanently(user.partnerId, [user.id], user.partnerName || user.displayName || "");
+        console.info(`Profil dan seluruh data Firestore Mitra yatim ${user.id} dibersihkan karena data mitra ${user.partnerId} tidak ditemukan.`);
       } catch (error) {
         console.error(`Profil Mitra yatim ${user.id} belum dapat dibersihkan:`, error);
       }
@@ -7454,8 +7663,7 @@ async function reconcileLegacyDeletedPartners(partners) {
       }
       if (!orphaned) continue;
       try {
-        await deactivatePartnerOperationalData(partner.id, "Pengajuan dibatalkan karena akun mitra sudah tidak tersedia di sistem.");
-        await archiveAndDeletePartnerRecords(partner.id, "Rekonsiliasi otomatis: akun mitra sudah tidak ditemukan atau tidak lagi terhubung.");
+        await deletePartnerRecordsPermanently(partner.id, [], partner.name);
       } catch (error) {
         console.error(`Rekonsiliasi mitra ${partner.id} belum selesai:`, error);
       }
@@ -7469,50 +7677,27 @@ async function deleteManagedUser(userId,button) {
   requireRole("superadmin");
   const user=store.users.find(item=>item.id===userId);
   if(!user || user.role==="superadmin" || user.uid===profile.uid) return;
-  const warning = user.role === "partner"
-    ? `Hapus akun Mitra ${user.displayName||user.email} beserta akses loginnya dari KALAP? Profil mitra dan seluruh menu operasionalnya akan dihapus dari koleksi aktif (dengan salinan arsip), serta pengajuan yang belum diproses dibatalkan.`
-    : `Hapus akun ${user.displayName||user.email} beserta akses loginnya dari KALAP?`;
-  if(!await kalapConfirm(warning + "\n\nRiwayat transaksi dan penjualan lama tetap disimpan sebagai arsip keuangan KALAP.", {title:"Hapus akun secara permanen", confirmText:"Hapus akun", danger:true})) return;
+  let partnerIdToDelete = null;
+  if (user.role === "partner" && user.partnerId) {
+    const linkedPartnerSnap = await getDoc(doc(db, "partners", String(user.partnerId)));
+    const linkedUid = linkedPartnerSnap.exists() ? String(linkedPartnerSnap.data().linkedUserUid || "") : "";
+    // Do not remove a partner profile that has already been relinked to another account.
+    if (!linkedPartnerSnap.exists() || !linkedUid || linkedUid === userId) partnerIdToDelete = String(user.partnerId);
+  }
+  const warning = partnerIdToDelete
+    ? `Hapus akun Mitra ${user.displayName||user.email} secara permanen dari KALAP? Profil akses, data mitra, semua menu, stok, pengajuan, stiker, penjualan, pembayaran, ringkasan closing, serta bagian transaksi yang terkait dengan mitra ini akan dihapus dari Firestore. Data menu mitra lain di dalam transaksi yang sama tetap dipertahankan.`
+    : `Hapus akun ${user.displayName||user.email} beserta profil aksesnya dari KALAP?`;
+  if(!await kalapConfirm(warning + "\n\nIdentitas login Firebase Authentication terpisah tidak dapat dihapus langsung dari browser; tanpa Admin SDK/server akun tersebut tidak dapat masuk ke KALAP setelah profil akses Firestore dihapus.", {title:"Hapus akun secara permanen", confirmText:"Hapus akun", danger:true})) return;
   setBusy(button,true,"Menghapus...");
-  try {
-    const userRef=doc(db,"users",userId);
-    let partnerId = null;
-    // Nonaktifkan barang dan pengajuan lebih dahulu, tetapi jangan mengganggu profil
-    // mitra yang mungkin sudah ditautkan ulang ke akun berbeda.
-    if (user.role === "partner" && user.partnerId) {
-      const linkedPartnerSnap = await getDoc(doc(db, "partners", user.partnerId));
-      if (linkedPartnerSnap.exists()) {
-        const linkedUid = linkedPartnerSnap.data().linkedUserUid;
-        if (!linkedUid || linkedUid === userId) {
-          partnerId = user.partnerId;
-          await deactivatePartnerOperationalData(partnerId, "Pengajuan dibatalkan karena akun mitra sudah dihapus.");
-        }
-      }
+  try{
+    if (partnerIdToDelete) {
+      await deletePartnerRecordsPermanently(partnerIdToDelete, [userId], user.partnerName || user.displayName || "");
+      toast("Profil akses Mitra dan seluruh data Firestore yang terkait berhasil dihapus.","success");
+    } else {
+      await deleteDoc(doc(db,"users",userId));
+      toast("Profil akses akun berhasil dihapus dari Firestore.","success");
     }
-    await runTransaction(db,async tx=>{
-      const userSnap=await tx.get(userRef);
-      if(!userSnap.exists()) throw new Error("Profil akun sudah tidak ditemukan.");
-      const userData=userSnap.data();
-      if(userData.role==="superadmin" || userData.uid===profile.uid) throw new Error("Akun Admin utama tidak dapat dihapus.");
-      if(userData.role==="partner" && userData.partnerId){
-        const partnerRef=doc(db,"partners",userData.partnerId);
-        const partnerSnap=await tx.get(partnerRef);
-        if(partnerSnap.exists()){
-          const linkedUid=partnerSnap.data().linkedUserUid;
-          // Jangan menonaktifkan mitra yang sudah ditautkan ulang ke akun lain.
-          if(!linkedUid || linkedUid===userId){
-            tx.update(partnerRef,{
-              linkedUserUid:null, active:false, accountDeletedAt:serverTimestamp(),
-              accountDeletedBy:profile.uid, updatedAt:serverTimestamp(), updatedBy:profile.uid
-            });
-          }
-        }
-      }
-      tx.delete(userRef);
-    });
-    if (partnerId) await archiveAndDeletePartnerRecords(partnerId, "Akun mitra dihapus dari halaman Akun Pengguna.");
-    toast("Profil akun dihapus dari Firestore. Data mitra dan menu operasional dihapus dari koleksi aktif, sementara salinan arsip tetap tersimpan.","success");
-  } catch(error){toast(friendlyError(error),"error");}
+  } catch(error){toast(`Penghapusan akun belum selesai: ${friendlyError(error)}. Akun sudah dinonaktifkan bila proses pembersihan sempat dimulai; coba hapus kembali untuk melanjutkan.`,"error");}
   finally{setBusy(button,false);}
 }
 
