@@ -1,4 +1,10 @@
-# KALAP Management System v2.2.32
+# KALAP Management System v2.2.33
+
+## Revisi v2.2.33 — Cache data katalog 24 jam berdasarkan pukul 03.00 WIB
+
+Untuk akun Superadmin dan SPV, katalog menu disimpan pada IndexedDB browser per akun. Untuk Superadmin, direktori mitra dan daftar akun juga disimpan. Cache berlaku mengikuti periode operasional WIB pukul 03.00 sampai sebelum pukul 03.00 hari berikutnya. Saat cache masih berlaku, aplikasi memakai data lokal dan hanya meminta dokumen katalog yang dibuat/diubah sejak awal periode; arsip menu yang baru dibuat juga dipakai untuk menghapus menu dari cache. Daftar menu akun Kasir/Mitra serta direktori mitra SPV tetap memakai listener live agar akses dan daftar operasional tetap mengikuti server.
+
+Data transaksi, stok, pengajuan, closing, keuangan, dan permintaan cetak tetap memakai sinkronisasi Firestore seperti sebelumnya. Cache lokal hanya berlaku pada browser/perangkat yang sama. Verifikasi profil akun ke server tetap dilakukan untuk menjaga status dan hak akses akun.
 
 ## Revisi v2.2.32 — Memuat data role secara menyeluruh sejak login
 
@@ -19,8 +25,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.32.
-- `service-worker.js`: cache shell v2.2.32 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.33.
+- `service-worker.js`: cache shell v2.2.33 agar file baru dimuat.
 - `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.

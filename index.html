@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.32">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.33">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.32">
-  <title>KALAP Management System v2.2.32</title>
+  <meta name="application-version" content="2.2.33">
+  <title>KALAP Management System v2.2.33</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1300,7 +1300,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.32</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.33</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1463,6 +1463,13 @@ let pageSubscriptionKey = "";
 let allRoleSubscriptionsStarted = false;
 let closingSummariesDateKey = "";
 let menusLoaded = false;
+let partnersLoaded = false;
+let usersLoaded = false;
+let menusDataFromDailyCache = false;
+let partnersDataFromDailyCache = false;
+let usersDataFromDailyCache = false;
+let dailyCacheDatabasePromise = null;
+let dailyCacheWarningShown = false;
 let pendingStockRequestsLoaded = false;
 let pendingLabelPrintRequestsLoaded = false;
 let monthUnsubscribers = [];
@@ -1495,6 +1502,14 @@ function jakartaDateKey(date) {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 function jakartaMonthKey(date) { return jakartaDateKey(date).slice(0, 7); }
+// Cache harian mengikuti periode operasional WIB: pukul 03.00 sampai 02.59.59.
+// Ini hanya untuk masa berlaku cache; tanggal bisnis transaksi tetap memakai aturan lama.
+function jakartaCachePeriodKey(date = new Date()) {
+  return jakartaDateKey(new Date(date.getTime() - 3 * 60 * 60 * 1000));
+}
+function jakartaCachePeriodStart(date = new Date()) {
+  return new Date(`${jakartaCachePeriodKey(date)}T03:00:00.000+07:00`);
+}
 function previousJakartaMonthKey(date = new Date()) {
   const [year, month] = jakartaMonthKey(date).split("-").map(Number);
   const previous = new Date(Date.UTC(year, month - 2, 1));
@@ -3968,10 +3983,219 @@ async function callApi(name, payload = {}) {
   throw new Error(`Aksi ${name} tidak dikenali.`);
 }
 function safeUnsubscribe(list) { list.forEach(unsub => { try { unsub(); } catch (_) {} }); list.length = 0; }
+
+const DAILY_CACHE_DB_NAME = "kalap-daily-cache-v1";
+const DAILY_CACHE_STORE_NAME = "snapshots";
+function openDailyCacheDatabase() {
+  if (!window.indexedDB) return Promise.resolve(null);
+  if (!dailyCacheDatabasePromise) {
+    dailyCacheDatabasePromise = new Promise((resolve, reject) => {
+      const request = window.indexedDB.open(DAILY_CACHE_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(DAILY_CACHE_STORE_NAME)) {
+          database.createObjectStore(DAILY_CACHE_STORE_NAME, { keyPath: "id" });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Database cache lokal tidak dapat dibuka."));
+      request.onblocked = () => reject(new Error("Database cache lokal sedang diblokir tab lain."));
+    }).catch(error => {
+      dailyCacheDatabasePromise = null;
+      if (!dailyCacheWarningShown) {
+        dailyCacheWarningShown = true;
+        console.warn("Cache harian KALAP tidak tersedia; pembacaan Firestore berjalan seperti biasa.", error);
+      }
+      return null;
+    });
+  }
+  return dailyCacheDatabasePromise;
+}
+function dailyCacheEntryId(ownerUid, ownerRole, cacheName) {
+  return `${String(ownerUid || "")}:${String(ownerRole || "")}:${String(cacheName || "")}`;
+}
+function toDailyCacheValue(value) {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Timestamp) return value.toDate();
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(toDailyCacheValue);
+  if (typeof value === "object") {
+    if (typeof value.toDate === "function" && Number.isFinite(value.seconds)) return value.toDate();
+    const result = {};
+    Object.keys(value).forEach(key => {
+      if (typeof value[key] !== "function") result[key] = toDailyCacheValue(value[key]);
+    });
+    return result;
+  }
+  return value;
+}
+async function readDailyCache(cacheName, ownerUid, ownerRole, periodKey) {
+  try {
+    const database = await openDailyCacheDatabase();
+    if (!database) return null;
+    return await new Promise(resolve => {
+      const transaction = database.transaction(DAILY_CACHE_STORE_NAME, "readonly");
+      const request = transaction.objectStore(DAILY_CACHE_STORE_NAME).get(dailyCacheEntryId(ownerUid, ownerRole, cacheName));
+      request.onsuccess = () => {
+        const entry = request.result;
+        resolve(entry && entry.periodKey === periodKey && Array.isArray(entry.rows) ? entry : null);
+      };
+      request.onerror = () => resolve(null);
+      transaction.onabort = () => resolve(null);
+    });
+  } catch (error) {
+    if (!dailyCacheWarningShown) {
+      dailyCacheWarningShown = true;
+      console.warn("Cache harian KALAP gagal dibaca; pembacaan Firestore berjalan seperti biasa.", error);
+    }
+    return null;
+  }
+}
+async function writeDailyCache(cacheName, rows, ownerUid = profile?.uid, ownerRole = profile?.role, periodKey = jakartaCachePeriodKey(), lastSyncAt = Date.now() - 5000) {
+  try {
+    const database = await openDailyCacheDatabase();
+    if (!database || !ownerUid || !ownerRole || !Array.isArray(rows)) return false;
+    const cachedRows = toDailyCacheValue(rows);
+    return await new Promise(resolve => {
+      const transaction = database.transaction(DAILY_CACHE_STORE_NAME, "readwrite");
+      transaction.objectStore(DAILY_CACHE_STORE_NAME).put({
+        id: dailyCacheEntryId(ownerUid, ownerRole, cacheName),
+        periodKey,
+        savedAt: Date.now(),
+        lastSyncAt: Math.max(0, Number(lastSyncAt) || (Date.now() - 5000)),
+        rows: cachedRows
+      });
+      transaction.oncomplete = () => resolve(true);
+      transaction.onerror = () => resolve(false);
+      transaction.onabort = () => resolve(false);
+    });
+  } catch (error) {
+    if (!dailyCacheWarningShown) {
+      dailyCacheWarningShown = true;
+      console.warn("Cache harian KALAP gagal disimpan; pembacaan Firestore berjalan seperti biasa.", error);
+    }
+    return false;
+  }
+}
+async function updateDailyCacheRows(cacheName, rows) {
+  const ownerUid = profile?.uid;
+  const ownerRole = profile?.role;
+  const periodKey = jakartaCachePeriodKey(new Date());
+  const existing = await readDailyCache(cacheName, ownerUid, ownerRole, periodKey);
+  // Jangan membuat cache periode baru dari data sesi yang dimulai sebelum pukul 03.00 WIB.
+  // Periode baru harus dipopulasi melalui sinkronisasi awal Firestore pada periode tersebut.
+  if (!existing) return false;
+  return writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey, existing.lastSyncAt);
+}
+function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, cacheName, onRows, buildDeltaQueries) {
+  const ownerUid = profile?.uid;
+  const ownerRole = profile?.role;
+  let cancelled = false;
+  const activeUnsubscribers = [];
+  const cancel = () => {
+    cancelled = true;
+    activeUnsubscribers.splice(0).forEach(unsubscribe => { try { unsubscribe(); } catch (_) {} });
+  };
+  targetUnsubscribers.push(cancel);
+  const isCurrent = () => !cancelled && profile?.uid === ownerUid && profile?.role === ownerRole;
+  const rowsFromSnapshot = snapshot => snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+  const attach = unsubscribe => {
+    if (isCurrent()) activeUnsubscribers.push(unsubscribe);
+    else { try { unsubscribe(); } catch (_) {} }
+  };
+
+  (async () => {
+    const periodKey = jakartaCachePeriodKey(new Date());
+    let cacheEntry = await readDailyCache(cacheName, ownerUid, ownerRole, periodKey);
+    if (!isCurrent()) return;
+    // Jangan memakai cache lama bila pembacaan IndexedDB melintasi batas pukul 03.00 WIB.
+    if (periodKey !== jakartaCachePeriodKey(new Date())) cacheEntry = null;
+
+    if (!cacheEntry) {
+      attach(onSnapshot(fullQuery, { includeMetadataChanges: true }, snapshot => {
+        if (!isCurrent()) return;
+        const rows = rowsFromSnapshot(snapshot);
+        onRows(rows, { cached: false, fromCache: snapshot.metadata?.fromCache === true, source: "full" });
+        if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
+          writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey);
+        }
+      }, error => { if (isCurrent()) onDataError(error); }));
+      return;
+    }
+
+    const cachedRows = cacheEntry.rows;
+    onRows(cachedRows, { cached: true, fromCache: true, source: "indexeddb" });
+    const operationalStartMs = jakartaCachePeriodStart(new Date()).getTime();
+    const lastSyncAt = Number(cacheEntry.lastSyncAt) || operationalStartMs;
+    const deltaStart = new Date(Math.max(operationalStartMs, lastSyncAt));
+    const periodStart = Timestamp.fromDate(deltaStart);
+    const deltaConfigs = typeof buildDeltaQueries === "function" ? buildDeltaQueries(periodStart) : [];
+    if (!deltaConfigs.length) return;
+
+    const deltaRows = deltaConfigs.map(() => []);
+    let deletedIds = new Set();
+    const serverSnapshotsReady = deltaConfigs.map(() => false);
+    let fullFallbackStarted = false;
+    const startFullFallback = error => {
+      if (!isCurrent() || fullFallbackStarted) return;
+      fullFallbackStarted = true;
+      console.warn(`Sinkronisasi delta cache ${cacheName} gagal; beralih ke pembacaan lengkap.`, error);
+      activeUnsubscribers.splice(0).forEach(unsubscribe => { try { unsubscribe(); } catch (_) {} });
+      attach(onSnapshot(fullQuery, { includeMetadataChanges: true }, snapshot => {
+        if (!isCurrent()) return;
+        const rows = rowsFromSnapshot(snapshot);
+        onRows(rows, { cached: false, fromCache: snapshot.metadata?.fromCache === true, source: "full-fallback" });
+        if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
+          writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey);
+        }
+      }, fallbackError => { if (isCurrent()) onDataError(fallbackError); }));
+    };
+    const mergedRows = () => {
+      const merged = new Map(cachedRows.map(row => [row.id, row]));
+      deltaRows.forEach(rows => rows.forEach(row => merged.set(row.id, { ...(merged.get(row.id) || {}), ...row })));
+      deletedIds.forEach(id => merged.delete(id));
+      return [...merged.values()];
+    };
+
+    deltaConfigs.forEach((config, index) => {
+      attach(onSnapshot(config.query, { includeMetadataChanges: true }, snapshot => {
+        if (!isCurrent()) return;
+        const rows = rowsFromSnapshot(snapshot);
+        if (typeof config.deletedIdsFromSnapshot === "function") {
+          deletedIds = new Set(config.deletedIdsFromSnapshot(snapshot).map(id => String(id)));
+        } else {
+          deltaRows[index] = rows;
+        }
+        const currentRows = mergedRows();
+        onRows(currentRows, { cached: true, fromCache: snapshot.metadata?.fromCache === true, source: "delta" });
+        if (snapshot.metadata?.fromCache !== true) serverSnapshotsReady[index] = true;
+        if (serverSnapshotsReady.every(Boolean) && periodKey === jakartaCachePeriodKey(new Date())) {
+          writeDailyCache(cacheName, currentRows, ownerUid, ownerRole, periodKey);
+        }
+      }, error => startFullFallback(error)));
+    });
+  })().catch(error => {
+    if (!isCurrent()) return;
+    console.warn(`Cache harian ${cacheName} tidak dapat digunakan; memuat data dari Firestore.`, error);
+    attach(onSnapshot(fullQuery, { includeMetadataChanges: true }, snapshot => {
+      if (!isCurrent()) return;
+      const rows = rowsFromSnapshot(snapshot);
+      onRows(rows, { cached: false, fromCache: snapshot.metadata?.fromCache === true, source: "full-fallback" });
+      if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
+        writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey);
+      }
+    }, error => { if (isCurrent()) onDataError(error); }));
+  });
+}
 function resetStore() {
   store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
   dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
   menusLoaded = false;
+  partnersLoaded = false;
+  usersLoaded = false;
+  menusDataFromDailyCache = false;
+  partnersDataFromDailyCache = false;
+  usersDataFromDailyCache = false;
   pendingStockRequestsLoaded = false;
   pendingLabelPrintRequestsLoaded = false;
   pageSubscriptionKey = "";
@@ -4166,6 +4390,11 @@ function stopPageSubscriptions() {
   if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
   if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
   menusLoaded = false;
+  partnersLoaded = false;
+  usersLoaded = false;
+  menusDataFromDailyCache = false;
+  partnersDataFromDailyCache = false;
+  usersDataFromDailyCache = false;
   allRoleSubscriptionsStarted = false;
   closingSummariesDateKey = "";
   store.dailyStockMovements = [];
@@ -4181,28 +4410,70 @@ function subscribeMenuCatalog() {
   const menuQuery = profile.role === "partner"
     ? query(collection(db, "menus"), where("partnerId", "==", profile.partnerId), limit(1000))
     : query(collection(db, "menus"), orderBy("name", "asc"), limit(3000));
-  pageScopedUnsubscribers.push(onSnapshot(menuQuery, snap => {
-    store.menus = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+  const applyMenuRows = (rows, cacheInfo = {}) => {
+    store.menus = rows.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
     menusLoaded = true;
+    menusDataFromDailyCache = cacheInfo.cached === true;
     if (cart.size) reconcileCart();
-    if (profile?.role === "superadmin" && activePage === "stock") {
+    if (profile?.role === "superadmin" && activePage === "stock" && cacheInfo.cached !== true && cacheInfo.fromCache !== true) {
       reconcileLegacyDeletedMenus(store.menus).catch(error => console.error("Rekonsiliasi menu lama gagal:", error));
     }
     if (["dashboard", "pos", "stock", "newMenu", "partnerMenu", "partnerHome", "partnerSales", "partnerSticker", "labels", "requests"].includes(activePage)) renderPage();
-  }, onDataError));
-}
+  };
 
+  if (["partner", "cashier"].includes(profile.role)) {
+    pageScopedUnsubscribers.push(onSnapshot(menuQuery, snapshot => {
+      applyMenuRows(snapshot.docs.map(item => ({ id: item.id, ...item.data() })), { cached: false, fromCache: snapshot.metadata?.fromCache === true });
+    }, onDataError));
+    return;
+  }
+
+  startDailyCachedCollectionSubscription(
+    pageScopedUnsubscribers,
+    menuQuery,
+    "menus",
+    applyMenuRows,
+    periodStart => [
+      { query: query(collection(db, "menus"), where("createdAt", ">=", periodStart), limit(3000)) },
+      { query: query(collection(db, "menus"), where("updatedAt", ">=", periodStart), limit(3000)) },
+      {
+        query: query(collection(db, "menuArchives"), where("archivedAt", ">=", periodStart), limit(3000)),
+        deletedIdsFromSnapshot: snapshot => snapshot.docs.map(item => item.data().originalMenuId || item.id)
+      }
+    ]
+  );
+}
 function subscribePartnerDirectory() {
   if (!["superadmin", "spv"].includes(profile?.role)) return;
-  pageScopedUnsubscribers.push(onSnapshot(query(collection(db, "partners"), orderBy("name", "asc"), limit(2000)), snap => {
-    store.partners = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    if (profile?.role === "superadmin" && activePage === "partners") {
-      reconcileLegacyDeletedPartners(store.partners).catch(error => console.error("Rekonsiliasi mitra lama gagal:", error));
-    }
-    renderIfPage("partners", "accounts", "stock", "newMenu", "labels", "requests", "partnerTransfers");
-  }, onDataError));
+  const partnerQuery = query(collection(db, "partners"), orderBy("name", "asc"), limit(2000));
+  if (profile?.role === "spv") {
+    pageScopedUnsubscribers.push(onSnapshot(partnerQuery, snapshot => {
+      store.partners = snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+      partnersLoaded = true;
+      partnersDataFromDailyCache = false;
+      renderIfPage("partners", "accounts", "stock", "newMenu", "labels", "requests", "partnerTransfers");
+    }, onDataError));
+    return;
+  }
+  startDailyCachedCollectionSubscription(
+    pageScopedUnsubscribers,
+    partnerQuery,
+    "partners",
+    (rows, cacheInfo = {}) => {
+      store.partners = rows.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
+      partnersLoaded = true;
+      partnersDataFromDailyCache = cacheInfo.cached === true;
+      if (profile?.role === "superadmin" && activePage === "partners" && cacheInfo.cached !== true && cacheInfo.fromCache !== true) {
+        reconcileLegacyDeletedPartners(store.partners).catch(error => console.error("Rekonsiliasi mitra lama gagal:", error));
+      }
+      renderIfPage("partners", "accounts", "stock", "newMenu", "labels", "requests", "partnerTransfers");
+    },
+    periodStart => [
+      { query: query(collection(db, "partners"), where("createdAt", ">=", periodStart), limit(2000)) },
+      { query: query(collection(db, "partners"), where("updatedAt", ">=", periodStart), limit(2000)) }
+    ]
+  );
 }
-
 function subscribeStockRequestsForPage() {
   if (["superadmin", "spv"].includes(profile?.role)) {
     pageScopedUnsubscribers.push(onSnapshot(query(collection(db, "stockRequests"), orderBy("createdAt", "desc"), limit(1000)), snap => {
@@ -4237,13 +4508,28 @@ function subscribeLabelRequestsForPage() {
 
 function subscribeUsersForPage() {
   if (profile?.role !== "superadmin") return;
-  pageScopedUnsubscribers.push(onSnapshot(query(collection(db, "users"), orderBy("createdAt", "desc"), limit(2000)), snap => {
-    store.users = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    reconcileOrphanPartnerUsers(store.users).catch(error => console.error("Rekonsiliasi profil Mitra yatim gagal:", error));
-    renderIfPage("accounts");
-  }, onDataError));
+  const usersQuery = query(collection(db, "users"), orderBy("createdAt", "desc"), limit(2000));
+  let orphanReconciliationStarted = false;
+  startDailyCachedCollectionSubscription(
+    pageScopedUnsubscribers,
+    usersQuery,
+    "users",
+    (rows, cacheInfo = {}) => {
+      store.users = rows.slice().sort((a, b) => (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
+      usersLoaded = true;
+      usersDataFromDailyCache = cacheInfo.cached === true;
+      if (!orphanReconciliationStarted && cacheInfo.cached !== true && cacheInfo.fromCache !== true) {
+        orphanReconciliationStarted = true;
+        reconcileOrphanPartnerUsers(store.users).catch(error => console.error("Rekonsiliasi profil Mitra yatim gagal:", error));
+      }
+      renderIfPage("accounts");
+    },
+    periodStart => [
+      { query: query(collection(db, "users"), where("createdAt", ">=", periodStart), limit(2000)) },
+      { query: query(collection(db, "users"), where("updatedAt", ">=", periodStart), limit(2000)) }
+    ]
+  );
 }
-
 function subscribeDailyClosingHistory() {
   if (!["superadmin", "spv"].includes(profile?.role)) return;
   pageScopedUnsubscribers.push(onSnapshot(query(collection(db, "dailyClosings"), orderBy("closedAt", "desc"), limit(120)), snap => {
@@ -5067,10 +5353,10 @@ function showPage(page) {
     closingSummaryPage = 1;
     subscribeClosingSummaries(selectedClosingDateKey);
   }
-  if (page === "stock" && profile?.role === "superadmin" && menusLoaded) {
+  if (page === "stock" && profile?.role === "superadmin" && menusLoaded && !menusDataFromDailyCache) {
     reconcileLegacyDeletedMenus(store.menus).catch(error => console.error("Rekonsiliasi menu lama gagal:", error));
   }
-  if (page === "partners" && profile?.role === "superadmin" && store.partners.length) {
+  if (page === "partners" && profile?.role === "superadmin" && store.partners.length && !partnersDataFromDailyCache) {
     reconcileLegacyDeletedPartners(store.partners).catch(error => console.error("Rekonsiliasi mitra lama gagal:", error));
   }
   if (page === "requests" && ["superadmin", "spv"].includes(profile?.role) && pendingStockRequestsLoaded) {
@@ -6845,6 +7131,8 @@ async function deleteMenu(menuId, button) {
   try {
     beginDestructiveMutation();
     await callApi("deleteMenu", { menuId });
+    store.menus = store.menus.filter(item => item.id !== menuId);
+    if (menusLoaded) updateDailyCacheRows("menus", store.menus);
     toast(`Menu ${menu.name} berhasil dihapus dari katalog aktif.`, "success");
     renderPage();
   } catch (error) { toast(friendlyError(error), "error"); }
@@ -7316,7 +7604,12 @@ async function toggleManagedUser(userId,nextActive,button) {
   const message=nextActive?`Aktifkan kembali akun ${user.displayName||user.email}?`:`Nonaktifkan akses ${user.displayName||user.email} dari KALAP?`;
   if(!await kalapConfirm(message, {title:"Konfirmasi status akun", confirmText:nextActive?"Aktifkan akun":"Nonaktifkan akun", danger:!nextActive})) return;
   setBusy(button,true,"Memproses...");
-  try{await updateDoc(doc(db,"users",userId),{active:Boolean(nextActive),updatedAt:serverTimestamp(),updatedBy:profile.uid});toast(nextActive?"Akun diaktifkan kembali.":"Akses akun dinonaktifkan.","success");}
+  try{
+    await updateDoc(doc(db,"users",userId),{active:Boolean(nextActive),updatedAt:serverTimestamp(),updatedBy:profile.uid});
+    store.users = store.users.map(item => item.id === userId ? { ...item, active: Boolean(nextActive) } : item);
+    if (usersLoaded) await updateDailyCacheRows("users", store.users);
+    toast(nextActive?"Akun diaktifkan kembali.":"Akses akun dinonaktifkan.","success");
+  }
   catch(error){toast(friendlyError(error),"error");}finally{setBusy(button,false);}
 }
 
@@ -7602,6 +7895,15 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     await batch.commit();
   }
 
+  store.partners = store.partners.filter(item => item.id !== normalizedPartnerId);
+  store.menus = store.menus.filter(item => item.partnerId !== normalizedPartnerId && !(legacyPartnerName && !item.partnerId && item.partnerName === legacyPartnerName));
+  store.users = store.users.filter(item => item.partnerId !== normalizedPartnerId && !userDocs.has(doc(db, "users", item.id).path));
+  const cacheWrites = [];
+  if (partnersLoaded) cacheWrites.push(updateDailyCacheRows("partners", store.partners));
+  if (menusLoaded) cacheWrites.push(updateDailyCacheRows("menus", store.menus));
+  if (usersLoaded) cacheWrites.push(updateDailyCacheRows("users", store.users));
+  await Promise.all(cacheWrites);
+
   return {
     menuCount: menusSnap.size + menuArchivesSnap.size,
     requestCount: requestDocs.size,
@@ -7757,6 +8059,8 @@ async function deleteManagedUser(userId,button) {
       toast("Profil akses Mitra dan seluruh data Firestore yang terkait berhasil dihapus.","success");
     } else {
       await deleteDoc(doc(db,"users",userId));
+      store.users = store.users.filter(item => item.id !== userId);
+      if (usersLoaded) await updateDailyCacheRows("users", store.users);
       toast("Profil akses akun berhasil dihapus dari Firestore.","success");
     }
   } catch(error){toast(`Penghapusan akun belum selesai: ${friendlyError(error)}. Akun sudah dinonaktifkan bila proses pembersihan sempat dimulai; coba hapus kembali untuk melanjutkan.`,"error");}
@@ -8984,7 +9288,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.32", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.33", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
