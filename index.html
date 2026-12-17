@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.30">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.32">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.30">
-  <title>KALAP Management System v2.2.30</title>
+  <meta name="application-version" content="2.2.32">
+  <title>KALAP Management System v2.2.32</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1300,7 +1300,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.30</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.32</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1460,6 +1460,8 @@ let chartInstances = [];
 let unsubscribers = [];
 let pageScopedUnsubscribers = [];
 let pageSubscriptionKey = "";
+let allRoleSubscriptionsStarted = false;
+let closingSummariesDateKey = "";
 let menusLoaded = false;
 let pendingStockRequestsLoaded = false;
 let pendingLabelPrintRequestsLoaded = false;
@@ -4127,9 +4129,11 @@ function subscribePartnerDailySummary(dateKey = jakartaDateKey(new Date())) {
 }
 
 function subscribeClosingSummaries(dateKey = selectedClosingDateKey) {
-  if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
-  store.closingSummaries = [];
   if (!profile || !["superadmin", "spv"].includes(profile.role) || !dateKey) return;
+  if (closingSummariesUnsubscriber && closingSummariesDateKey === String(dateKey)) return;
+  if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
+  closingSummariesDateKey = String(dateKey);
+  store.closingSummaries = [];
   const summariesRef = collection(db, "dailyClosings", dateKey, "partnerSummaries");
   closingSummariesUnsubscriber = onSnapshot(summariesRef, snap => {
     store.closingSummaries = snap.docs.map(item => ({ id: item.id, ...item.data() }))
@@ -4162,6 +4166,8 @@ function stopPageSubscriptions() {
   if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
   if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
   menusLoaded = false;
+  allRoleSubscriptionsStarted = false;
+  closingSummariesDateKey = "";
   store.dailyStockMovements = [];
   store.partnerManagementTodayMovements = [];
   store.closingSummaries = [];
@@ -4250,7 +4256,7 @@ function subscribeDailyClosingHistory() {
 }
 
 function startPageSubscriptions(page) {
-  if (!profile || pageSubscriptionKey === page) return;
+  if (!profile || allRoleSubscriptionsStarted || pageSubscriptionKey === page) return;
   pageSubscriptionKey = page;
   const role = profile.role;
   const staff = ["superadmin", "spv"].includes(role);
@@ -4328,6 +4334,48 @@ function startPageSubscriptions(page) {
   }
 }
 
+function startAllRoleSubscriptions() {
+  if (!profile || allRoleSubscriptionsStarted) return;
+  const role = profile.role;
+  const today = jakartaDateKey(new Date());
+  const staff = ["superadmin", "spv"].includes(role);
+
+  // Data needed by the role's workspace is loaded together at login and kept
+  // live for the whole session, instead of being reopened on every page visit.
+  subscribeMenuCatalog();
+  if (staff) subscribePartnerDirectory();
+
+  if (staff || role === "partner") {
+    subscribeStockRequestsForPage();
+    subscribeStockDailyDate(stockDailyDateKey);
+  }
+  if (["superadmin", "spv", "cashier"].includes(role)) {
+    subscribeTodayClosing(today);
+  }
+  if (staff) {
+    subscribeDashboardRange(dashboardFrom, dashboardTo);
+    subscribeMonthData(monthKey);
+    subscribeDailyClosingHistory();
+  }
+
+  if (role === "superadmin") {
+    subscribePartnerManagementTodayMovements(today);
+    subscribeUsersForPage();
+    subscribeFinanceRange(financeFromDate, financeToDate);
+    subscribeManualCashBook(financeBookMonth || jakartaMonthKey(new Date()));
+    subscribeLabelRequestsForPage();
+    subscribePartnerTransferDate(partnerTransferDate);
+  } else if (role === "cashier") {
+    subscribeMonthData(monthKey);
+  } else if (role === "partner") {
+    subscribeMonthData(monthKey);
+    subscribePartnerDailySummary(today);
+    subscribeLabelRequestsForPage();
+  }
+
+  allRoleSubscriptionsStarted = true;
+}
+
 function startSubscriptions() {
   stopPageSubscriptions();
   safeUnsubscribe(unsubscribers);
@@ -4352,8 +4400,8 @@ function startSubscriptions() {
     if (activePage === "profile") renderPage();
   }, onDataError));
 
-  // Keep only compact active queues alive for navigation badges. Full histories
-  // are fetched only when the corresponding page is opened.
+  // Keep compact queues for navigation badges. The role-wide preload below
+  // also starts the page data streams together and keeps them live for this session.
   if (["superadmin", "spv"].includes(role)) {
     unsubscribers.push(onSnapshot(query(collection(db, "stockRequests"), where("status", "in", ["pending", "revised"]), limit(2000)), snap => {
       store.pendingStockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
@@ -4373,7 +4421,7 @@ function startSubscriptions() {
       updateLabelPrintNavBadge();
     }, onDataError));
   }
-  startPageSubscriptions(activePage);
+  startAllRoleSubscriptions();
 }
 
 function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots = false) {
@@ -5013,16 +5061,30 @@ function showPage(page) {
   if (page === "profile" && profile?.role === "partner") return toast("Pengaturan profil tidak tersedia untuk akun Mitra.", "error");
   if (page === "partnerSticker" && profile?.role !== "partner") return toast("Pengajuan cetak stiker hanya tersedia untuk akun Mitra.", "error");
   if (page === activePage) { renderPage(); return; }
-  stopPageSubscriptions();
   if (page === "closing") {
     selectedClosingDateKey = jakartaDateKey(new Date());
     closingSearchQuery = "";
     closingSummaryPage = 1;
+    subscribeClosingSummaries(selectedClosingDateKey);
+  }
+  if (page === "stock" && profile?.role === "superadmin" && menusLoaded) {
+    reconcileLegacyDeletedMenus(store.menus).catch(error => console.error("Rekonsiliasi menu lama gagal:", error));
+  }
+  if (page === "partners" && profile?.role === "superadmin" && store.partners.length) {
+    reconcileLegacyDeletedPartners(store.partners).catch(error => console.error("Rekonsiliasi mitra lama gagal:", error));
+  }
+  if (page === "requests" && ["superadmin", "spv"].includes(profile?.role) && pendingStockRequestsLoaded) {
+    expireStaleStockRequestsForDate(jakartaDateKey(new Date()), store.pendingStockRequests)
+      .catch(error => console.warn("Pembaruan pengajuan kedaluwarsa gagal:", error));
   }
   const currentMonth = jakartaMonthKey(new Date());
-  if (["spv", "cashier", "partner"].includes(profile?.role) && currentMonth !== monthKey) monthKey = currentMonth;
+  if (["superadmin", "spv", "cashier", "partner"].includes(profile?.role) && currentMonth !== monthKey) {
+    monthKey = currentMonth;
+    subscribeMonthData(currentMonth);
+  }
   if (page === "partnerSales" && profile?.role === "partner" && stockDailyDateKey !== jakartaDateKey(new Date())) {
     stockDailyDateKey = jakartaDateKey(new Date());
+    subscribeStockDailyDate(stockDailyDateKey);
   }
   activePage = page;
   closeSidebarDrawer();
@@ -8922,7 +8984,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.30", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.32", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -8980,24 +9042,23 @@ setInterval(() => {
     lastJakartaDay = currentDay;
     historyDate = currentDay;
     const currentMonth = currentDay.slice(0, 7);
-    if (profile?.role === "partner" && activePage === "partnerHome") subscribePartnerDailySummary(currentDay);
     if (profile?.role === "superadmin") {
       dashboardDateKey = currentDay;
       const rollingStart = dateFromKey(currentDay);
       rollingStart.setUTCDate(rollingStart.getUTCDate() - 29);
       const rollingFrom = jakartaDateKey(rollingStart);
-      // Keep the default Dashboard period aligned with the new business day,
-      // but do not read it until the Dashboard page is actually open.
+      // Keep the default Dashboard period aligned with the new business day.
+      // Its listener remains active even when the Dashboard page is not open.
       dashboardFrom = rollingFrom;
       dashboardTo = currentDay;
-      if (activePage === "dashboard") subscribeDashboardRange(rollingFrom, currentDay);
-      if (activePage === "partners") subscribePartnerManagementTodayMovements(currentDay);
+      subscribeDashboardRange(rollingFrom, currentDay);
+      subscribePartnerManagementTodayMovements(currentDay);
       // Laporan Keuangan mengikuti hari baru hanya bila rentangnya masih
       // tepat satu hari berjalan; rentang historis pilihan pengguna dipertahankan.
       if (financeFromDate === previousDay && financeToDate === previousDay) {
         financeFromDate = currentDay;
         financeToDate = currentDay;
-        if (activePage === "finance") subscribeFinanceRange(currentDay, currentDay);
+        subscribeFinanceRange(currentDay, currentDay);
       }
     }
     stockDailyDateKey = currentDay;
@@ -9006,8 +9067,9 @@ setInterval(() => {
     requestCurrentPage = 1;
     requestSelectAll = false;
     if (profile) {
-      if (["stock", "requests", "partnerSales"].includes(activePage)) subscribeStockDailyDate(currentDay);
-      if (["pos", "stock", "requests"].includes(activePage) && ["superadmin", "spv", "cashier"].includes(profile.role)) subscribeTodayClosing(currentDay);
+      if (["superadmin", "spv", "partner"].includes(profile.role)) subscribeStockDailyDate(currentDay);
+      if (["superadmin", "spv", "cashier"].includes(profile.role)) subscribeTodayClosing(currentDay);
+      if (profile.role === "partner") subscribePartnerDailySummary(currentDay);
       updateRequestNavBadge();
       if (activePage === "requests" && ["superadmin", "spv"].includes(profile.role) && pendingStockRequestsLoaded) {
         stockRequestExpiryDayKey = "";
@@ -9017,7 +9079,7 @@ setInterval(() => {
     }
     if (profile && currentMonth !== monthKey) {
       monthKey = currentMonth;
-      if (["transactions", "partnerHome", "partnerSales"].includes(activePage)) subscribeMonthData(currentMonth);
+      subscribeMonthData(currentMonth);
     }
     if (profile && activePage === "closing") {
       selectedClosingDateKey = currentDay;
