@@ -1,4 +1,13 @@
-# KALAP Management System v2.2.33
+# KALAP Management System v2.2.34
+
+## Revisi v2.2.34 — Penyempurnaan tampilan akun Mitra
+
+- Harga pada bagian **Menu milik Anda** dan **Katalog produk** di akun Mitra ditampilkan dengan warna merah.
+- Jumlah terjual bulan ini pada daftar **Menu milik Anda** diberi penekanan warna merah.
+- Kolom **Jumlah hari ini** pada halaman **Penjualan saya** diubah menjadi **Stok masuk**; jumlah stok masuk berwarna hijau dan sisa stok berwarna merah.
+- Unit pada kolom **Jumlah diajukan** di akun Mitra diberi warna hijau, dan teks aksi **Ajukan edit stok** diubah menjadi **Edit stok**.
+- Jumlah pada kolom **Jumlah / sumber** diberi warna hijau untuk nilai positif (+) dan merah untuk pengurangan (−).
+
 
 ## Revisi v2.2.33 — Cache data katalog 24 jam berdasarkan pukul 03.00 WIB
 

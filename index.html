@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.33">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.34">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.33">
-  <title>KALAP Management System v2.2.33</title>
+  <meta name="application-version" content="2.2.34">
+  <title>KALAP Management System v2.2.34</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1247,6 +1247,11 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
   max-width:100% !important; max-height:100% !important;
 }
 
+/* Tampilan khusus akun Mitra: harga, jumlah stok, dan arah perubahan. */
+.partner-menu-meta { display:block; color:#9b888a; margin-top:3px; }
+.partner-menu-price, .partner-menu-sold { color:var(--kalap-red); font-weight:800; }
+.partner-stock-positive, .stock-amount-positive { color:#356B1D !important; font-weight:800; }
+.partner-stock-negative, .stock-amount-negative { color:var(--kalap-red) !important; font-weight:800; }
 </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -6320,6 +6325,7 @@ function renderDailyStockLedger() {
     const adjustment = row.type === "adjustment";
     const delta = Number(row.adjustmentDelta || (adjustment ? 0 : row.qty || 0));
     const amount = adjustment ? `${delta > 0 ? "+" : "−"}${integer(Math.abs(delta))} unit` : `+${integer(row.editedQty || row.qty)} unit`;
+    const amountClass = amount.startsWith("+") ? "stock-amount-positive" : "stock-amount-negative";
     const kind = adjustment ? (delta > 0 ? "Koreksi · Ditambah" : "Koreksi · Dikurangi") : "Stok disetujui";
     const source = row.source === "partner_request" ? "Pengajuan mitra · diterima"
       : row.source === "partner_stock_adjustment" ? "Koreksi pengajuan mitra"
@@ -6364,7 +6370,7 @@ function renderDailyStockLedger() {
       ? `Terjadwal · ${formatDate(dateFromKey(movementBusinessDate(row)))}<div class="muted">Dibuat ${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</div>`
       : `${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}`;
     const plannedBalance = isFutureSchedule ? `Rencana ${integer(row.stockAfter)} unit` : `${integer(row.stockAfter)} unit`;
-    return `<tr><td><strong>${escapeHtml(row.menuName || "Menu")}</strong><div class="muted">${escapeHtml(row.partnerName || "—")}</div></td><td><span class="status ${adjustment ? (delta < 0 ? "inactive" : "pending") : "success"}">${isFutureSchedule ? "Stok dijadwalkan" : kind}</span></td><td><strong>${amount}</strong><div class="muted">${source}</div>${editedNote}</td><td>${plannedBalance}</td><td>${escapeHtml(row.note || "—")}</td><td>${dateCell}<div class="muted">${escapeHtml(row.actorName || "")}</div></td><td>${actions}</td></tr>`;
+    return `<tr><td><strong>${escapeHtml(row.menuName || "Menu")}</strong><div class="muted">${escapeHtml(row.partnerName || "—")}</div></td><td><span class="status ${adjustment ? (delta < 0 ? "inactive" : "pending") : "success"}">${isFutureSchedule ? "Stok dijadwalkan" : kind}</span></td><td><strong class="${amountClass}">${amount}</strong><div class="muted">${source}</div>${editedNote}</td><td>${plannedBalance}</td><td>${escapeHtml(row.note || "—")}</td><td>${dateCell}<div class="muted">${escapeHtml(row.actorName || "")}</div></td><td>${actions}</td></tr>`;
   }).join("");
   const selectedText = formatDate(dateFromKey(selectedDate), { day: "numeric", month: "long", year: "numeric" });
   const staff = ["superadmin", "spv"].includes(profile.role);
@@ -6439,7 +6445,7 @@ function renderRequestsPage() {
       const hasPendingCorrection = store.stockRequests.some(request => request.requestType === "adjustment"
         && request.baseRequestId === row.id && ["pending", "revised"].includes(request.status));
       const editAction = profile.role === "partner" && status === "received" && !row.latestAdjustmentRequestId && !hasPendingCorrection
-        ? `<button class="action-link" data-edit-received-stock="${row.id}">Ajukan edit stok</button>` : "";
+        ? `<button class="action-link" data-edit-received-stock="${row.id}">Edit stok</button>` : "";
       const correctedLabel = profile.role === "partner" && status === "received" && row.latestAdjustmentRequestId
         ? `<div class="muted request-extra">Batch ini sudah dikoreksi. Gunakan riwayat koreksi terbaru untuk perubahan berikutnya.</div>`
         : profile.role === "partner" && status === "received" && hasPendingCorrection
@@ -6448,7 +6454,7 @@ function renderRequestsPage() {
       // tabel "Stok masuk disetujui" agar tidak ada dua tempat aksi yang berbeda.
       actions = `<span class="status ${status === "received" ? "success" : ["rejected", "voided", "expired"].includes(status) ? "inactive" : "pending"}">${stockRequestStatusLabel(status)}</span>${staffCanReceive ? "" : partnerStatus}${correctedLabel}${editAction}`;
     }
-    return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong>${requestKind}${changeDetail}${revision}</td><td>${integer(row.qty)} unit</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
+    return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong>${requestKind}${changeDetail}${revision}</td><td>${profile.role === "partner" ? `<span class="partner-stock-positive">${integer(row.qty)} unit</span>` : `${integer(row.qty)} unit`}</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
   }).join("");
   const bulkToolbar = staffCanReceive && pendingRequests.length
     ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan menunggu persetujuan</span></div>`
@@ -6524,7 +6530,7 @@ function renderPartnerHome() {
     ${closingPanel}
     <section class="stats-grid partner-dashboard-stats">${statCard("Pendapatan hari ini", money(todayNetIncome), "↗", `${integer(todaySales.length)} transaksi · sudah dipotong 20%`)}${statCard("Pendapatan bersih bulan ini", money(totalSales), "◷", `${integer(sales.length)} catatan · setelah potongan 20%`)}${statCard("Produk terjual", integer(sold), "▣", "Unit produk Anda yang laku bulan ini")}${statCard("Stok tersedia", integer(stock), "▤", "Stok aktif produk Anda")}${statCard("Menu terdaftar", integer(activeMenus.length), "＋", "Menu yang terhubung dengan akun Anda")}</section>
     <section class="content-grid equal"><article class="panel">${panelHeader("Menu milik Anda", "", `<button class="panel-action" data-nav="partnerMenu">Lihat semua →</button>`)}
-      <div class="summary-list">${activeMenus.slice(0,8).map(menu=>{const soldQty=sales.reduce((sum,sale)=>sum+(sale.items||[]).filter(item=>item.menuId===menu.id).reduce((n,item)=>n+Number(item.qty||0),0),0);return `<div class="summary-row"><span>${escapeHtml(menu.name)}<small style="display:block;color:#9b888a;margin-top:3px">${money(menu.price)} · terjual ${integer(soldQty)} bulan ini</small></span><strong>${integer(menuStockForDate(menu))} stok</strong></div>`;}).join("") || `<div class="muted">Belum ada menu yang terhubung dengan akun ini. Hubungi Admin untuk mendaftarkan menu.</div>`}</div>
+      <div class="summary-list">${activeMenus.slice(0,8).map(menu=>{const soldQty=sales.reduce((sum,sale)=>sum+(sale.items||[]).filter(item=>item.menuId===menu.id).reduce((n,item)=>n+Number(item.qty||0),0),0);return `<div class="summary-row"><span>${escapeHtml(menu.name)}<small class="partner-menu-meta"><span class="partner-menu-price">${money(menu.price)}</span> · terjual <strong class="partner-menu-sold">${integer(soldQty)}</strong> bulan ini</small></span><strong>${integer(menuStockForDate(menu))} stok</strong></div>`;}).join("") || `<div class="muted">Belum ada menu yang terhubung dengan akun ini. Hubungi Admin untuk mendaftarkan menu.</div>`}</div>
     </article><article class="panel">${panelHeader("Aktivitas terbaru", formatDate(dateFromKey(jakartaDateKey(new Date())), { day: "numeric", month: "long", year: "numeric" }), `<span class="status success">HARI INI</span>`)}
       <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Produk</th><th>Unit</th><th>Pendapatan bersih</th></tr></thead><tbody>${liveSales.map(row=>`<tr><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${(row.items||[]).map(item=>escapeHtml(item.name)).join(", ")}</td><td>${integer(row.qty)}</td><td><strong>${money(partnerNetAmount(row))}</strong></td></tr>`).join("") || `<tr><td colspan="4" class="table-empty">Belum ada aktivitas penjualan produk Anda hari ini.</td></tr>`}</tbody></table></div>
     </article></section>`;
@@ -6688,7 +6694,7 @@ function renderPartnerStickerPage() {
 function renderPartnerMenu() {
   const ownMenus = store.menus.filter(menu => menu.deleted !== true);
   return `${pageHeading("Menu saya", "Daftar katalog produk yang terhubung dengan akun Anda.")}
-    <section class="panel">${panelHeader("Katalog produk", `${integer(ownMenus.length)} menu terdaftar`)}<div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th></tr></thead><tbody>${ownMenus.map(menu => `<tr><td><strong>${escapeHtml(menu.name)}</strong></td><td>${money(menu.price)}</td></tr>`).join("") || `<tr><td colspan="2" class="table-empty">Belum ada menu yang terhubung dengan akun ini.</td></tr>`}</tbody></table></div><div class="helper-text">Harga dan data menu dikelola oleh KALAP. Hubungi admin apabila ada perubahan nama atau harga.</div></section>`;
+    <section class="panel">${panelHeader("Katalog produk", `${integer(ownMenus.length)} menu terdaftar`)}<div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th></tr></thead><tbody>${ownMenus.map(menu => `<tr><td><strong>${escapeHtml(menu.name)}</strong></td><td><span class="partner-menu-price">${money(menu.price)}</span></td></tr>`).join("") || `<tr><td colspan="2" class="table-empty">Belum ada menu yang terhubung dengan akun ini.</td></tr>`}</tbody></table></div><div class="helper-text">Harga dan data menu dikelola oleh KALAP. Hubungi admin apabila ada perubahan nama atau harga.</div></section>`;
 }
 
 function getPartnerLiveStockRows(dateKey = jakartaDateKey(new Date())) {
@@ -6729,7 +6735,7 @@ function renderPartnerSales() {
   const rows = getPartnerLiveStockRows(today);
   return `${pageHeading("Penjualan saya", "Stok titipan hari ini yang berubah otomatis setiap ada transaksi.", `<span class="status success"><span class="live-pulse"></span> LIVE REALTIME</span>`)}
     <section class="panel">${panelHeader("Stok produk hari ini", `${integer(rows.length)} menu diajukan atau dimasukkan hari ini`, `<span class="status success">REALTIME</span>`)}
-      <div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th><th>Jumlah hari ini</th><th>Terjual</th><th>Sisa stok</th><th>Status</th></tr></thead><tbody>${rows.map(row => `<tr><td><strong>${escapeHtml(row.menu.name)}</strong></td><td>${money(row.menu.price)}</td><td>${integer(row.displayedQty)} unit${row.pendingQty > 0 ? `<div class="muted">${integer(row.pendingQty)} menunggu persetujuan</div>` : ""}</td><td>${integer(row.sold)} unit</td><td><strong>${integer(row.stock)} unit</strong></td><td><span class="status ${row.pendingQty > 0 ? "pending" : row.stock > 0 ? "success" : "inactive"}">${escapeHtml(row.status)}</span></td></tr>`).join("") || `<tr><td colspan="6" class="table-empty">Belum ada menu yang diajukan atau dimasukkan untuk hari ini.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th><th>Stok masuk</th><th>Terjual</th><th>Sisa stok</th><th>Status</th></tr></thead><tbody>${rows.map(row => `<tr><td><strong>${escapeHtml(row.menu.name)}</strong></td><td>${money(row.menu.price)}</td><td><span class="partner-stock-positive">${integer(row.displayedQty)} unit</span>${row.pendingQty > 0 ? `<div class="muted">${integer(row.pendingQty)} menunggu persetujuan</div>` : ""}</td><td>${integer(row.sold)} unit</td><td><strong class="partner-stock-negative">${integer(row.stock)} unit</strong></td><td><span class="status ${row.pendingQty > 0 ? "pending" : row.stock > 0 ? "success" : "inactive"}">${escapeHtml(row.status)}</span></td></tr>`).join("") || `<tr><td colspan="6" class="table-empty">Belum ada menu yang diajukan atau dimasukkan untuk hari ini.</td></tr>`}</tbody></table></div>
       <div class="helper-text">Daftar ini hanya menampilkan menu yang diajukan atau menerima input stok pada hari ini. Sisa stok mengikuti penjualan POS secara realtime.</div>
     </section>`;
 }
@@ -9288,7 +9294,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.33", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.34", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
