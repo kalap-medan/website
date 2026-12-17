@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.35">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.36">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.35">
-  <title>KALAP Management System v2.2.35</title>
+  <meta name="application-version" content="2.2.36">
+  <title>KALAP Management System v2.2.36</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1309,7 +1309,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.35</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.36</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1415,6 +1415,9 @@ let dashboardTo = jakartaDateKey(new Date());
 let dashboardDateKey = jakartaDateKey(new Date());
 let financeFromDate = jakartaDateKey(new Date());
 let financeToDate = jakartaDateKey(new Date());
+let financeChartFromDate = dashboardFrom;
+let financeChartToDate = dashboardTo;
+let financeChartRangeCustomized = false;
 let financeBookMonth = jakartaMonthKey(new Date());
 let manualCashBookEntries = [];
 let financeManualRevenueLoading = false;
@@ -4864,6 +4867,10 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
   try { range = normalizeDateRange(fromKey, toKey); }
   catch (error) { toast(error.message, "error"); return; }
   dashboardFrom = range.from; dashboardTo = range.to;
+  if (!financeChartRangeCustomized) {
+    financeChartFromDate = dashboardFrom;
+    financeChartToDate = dashboardTo;
+  }
   const needsDashboardCashflows = profile?.role === "spv";
   const initialSources = new Set(["transactions", "movements", ...(needsDashboardCashflows ? ["cashflows"] : [])]);
   let initialDashboardReady = false;
@@ -4972,39 +4979,94 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
   ));
 }
 
-function subscribeFinanceRange(fromKey = financeFromDate, toKey = financeToDate) {
+function subscribeFinanceRange(
+  fromKey = financeFromDate,
+  toKey = financeToDate,
+  chartFromKey = financeChartFromDate,
+  chartToKey = financeChartToDate
+) {
   safeUnsubscribe(financeUnsubscribers);
-  let range;
-  try { range = normalizeDateRange(fromKey, toKey); }
-  catch (error) { toast(error.message, "error"); return; }
-  financeFromDate = range.from;
-  financeToDate = range.to;
+  let summaryRange, chartRange;
+  try {
+    summaryRange = normalizeDateRange(fromKey, toKey);
+    chartRange = normalizeDateRange(chartFromKey, chartToKey);
+  } catch (error) { toast(error.message, "error"); return; }
+
+  financeFromDate = summaryRange.from;
+  financeToDate = summaryRange.to;
+  financeChartFromDate = chartRange.from;
+  financeChartToDate = chartRange.to;
+  const requestedRanges = [summaryRange, chartRange].sort((a, b) => a.from.localeCompare(b.from));
+  const mergedRanges = [];
+  for (const requested of requestedRanges) {
+    const last = mergedRanges[mergedRanges.length - 1];
+    const dayAfterLast = last
+      ? jakartaDateKey(new Date(dateFromKey(last.to).getTime() + 86400000))
+      : "";
+    if (last && requested.from <= dayAfterLast) {
+      if (requested.to > last.to) last.to = requested.to;
+    } else {
+      mergedRanges.push({ from: requested.from, to: requested.to });
+    }
+  }
+  // Rentang saling tumpang tindih digabung agar dokumen tidak dibaca dua kali.
+  // Interval gabungan yang lebih dari 366 hari dipecah menjadi potongan tanpa overlap.
+  const ranges = [];
+  for (const merged of mergedRanges) {
+    let cursor = dateFromKey(merged.from);
+    const finalDay = dateFromKey(merged.to);
+    while (cursor <= finalDay) {
+      const chunkEndCandidate = new Date(cursor.getTime() + 365 * 86400000);
+      const chunkEnd = chunkEndCandidate < finalDay ? chunkEndCandidate : finalDay;
+      ranges.push({ from: jakartaDateKey(cursor), to: jakartaDateKey(chunkEnd) });
+      cursor = new Date(chunkEnd.getTime() + 86400000);
+    }
+  }
+
   store.financeTransactions = [];
   store.financeManualRevenue = [];
   financeManualRevenueLoading = true;
-  const startTs = Timestamp.fromDate(range.start);
-  const endTs = Timestamp.fromDate(range.end);
-  const txQuery = query(collection(db, "transactions"),
-    where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
-    orderBy("createdAt", "asc"), limit(10000));
+  const transactionBuckets = new Map();
+  const manualRevenueBuckets = new Map();
+  const publishTransactions = () => {
+    const unique = new Map();
+    transactionBuckets.forEach(rows => rows.forEach(row => unique.set(row.id, row)));
+    store.financeTransactions = sortNewest([...unique.values()]);
+    renderIfPage("finance");
+  };
+  const publishManualRevenue = () => {
+    const unique = new Map();
+    manualRevenueBuckets.forEach(rows => rows.forEach(row => unique.set(row.id, row)));
+    store.financeManualRevenue = [...unique.values()].sort((a, b) =>
+      String(b.dateKey || "").localeCompare(String(a.dateKey || ""))
+      || (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
+    if (manualRevenueBuckets.size === ranges.length) financeManualRevenueLoading = false;
+    renderIfPage("finance");
+  };
 
-  financeUnsubscribers.push(onSnapshot(txQuery, snap => {
-    store.financeTransactions = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
-    renderIfPage("finance");
-  }, onDataError));
-  const manualRevenueQuery = query(collection(db, "manualRevenueEntries"),
-    where("dateKey", ">=", range.from), where("dateKey", "<=", range.to), limit(5000));
-  financeUnsubscribers.push(onSnapshot(manualRevenueQuery, snap => {
-    store.financeManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }))
-      .sort((a, b) => String(b.dateKey || "").localeCompare(String(a.dateKey || ""))
-        || (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
-    financeManualRevenueLoading = false;
-    renderIfPage("finance");
-  }, error => {
-    financeManualRevenueLoading = false;
-    onDataError(error);
-    renderIfPage("finance");
-  }));
+  ranges.forEach((range, index) => {
+    const startTs = Timestamp.fromDate(dateFromKey(range.from));
+    const endTs = Timestamp.fromDate(new Date(dateFromKey(range.to).getTime() + 86400000));
+    const txQuery = query(collection(db, "transactions"),
+      where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
+      orderBy("createdAt", "asc"), limit(10000));
+    financeUnsubscribers.push(onSnapshot(txQuery, snap => {
+      transactionBuckets.set(index, snap.docs.map(item => ({ id: item.id, ...item.data() })));
+      publishTransactions();
+    }, onDataError));
+
+    const manualRevenueQuery = query(collection(db, "manualRevenueEntries"),
+      where("dateKey", ">=", range.from), where("dateKey", "<=", range.to), limit(5000));
+    financeUnsubscribers.push(onSnapshot(manualRevenueQuery, snap => {
+      manualRevenueBuckets.set(index, snap.docs.map(item => ({ id: item.id, ...item.data() })));
+      publishManualRevenue();
+    }, error => {
+      manualRevenueBuckets.set(index, []);
+      if (manualRevenueBuckets.size === ranges.length) financeManualRevenueLoading = false;
+      onDataError(error);
+      renderIfPage("finance");
+    }));
+  });
 }
 
 function subscribeManualCashBook(monthKey = financeBookMonth) {
@@ -5594,8 +5656,8 @@ function mountDashboardCharts() {
   const salesCanvas = $("#sales-chart");
   if (!salesCanvas || typeof Chart === "undefined") return;
   const isFinanceChart = activePage === "finance";
-  const rangeFrom = isFinanceChart ? financeFromDate : dashboardFrom;
-  const rangeTo = isFinanceChart ? financeToDate : dashboardTo;
+  const rangeFrom = isFinanceChart ? financeChartFromDate : dashboardFrom;
+  const rangeTo = isFinanceChart ? financeChartToDate : dashboardTo;
   const sourceTransactions = isFinanceChart ? store.financeTransactions : store.dashboardTransactions;
   const sourceManualRevenue = isFinanceChart ? store.financeManualRevenue : store.dashboardManualRevenue;
   let keys = [];
@@ -6025,6 +6087,9 @@ function renderProfilePage() {
 function financeRangeControls() {
   return `<div class="date-range-control finance-range-control"><label>Dari tanggal<input type="date" id="finance-from" value="${financeFromDate}"></label><label>Sampai tanggal<input type="date" id="finance-to" value="${financeToDate}"></label><button class="btn btn-primary" id="apply-finance-range" type="button">Terapkan</button></div>`;
 }
+function financeChartRangeControls() {
+  return `<div class="date-range-control finance-range-control"><label>Dari tanggal<input type="date" id="finance-chart-from" value="${financeChartFromDate}"></label><label>Sampai tanggal<input type="date" id="finance-chart-to" value="${financeChartToDate}"></label><button class="btn btn-primary" id="apply-finance-chart-range" type="button">Terapkan grafik</button></div>`;
+}
 
 function renderMonthlyBookSection() {
   const monthKey = financeBookMonth || jakartaMonthKey(new Date());
@@ -6214,6 +6279,8 @@ async function saveManualRevenueEntry(event) {
 function renderFinancePage() {
   const fromKey = financeFromDate || jakartaDateKey(new Date());
   const toKey = financeToDate || fromKey;
+  const chartFromKey = financeChartFromDate || dashboardFrom;
+  const chartToKey = financeChartToDate || chartFromKey;
   const txs = store.financeTransactions.filter(row => row.status !== "cancelled"
     && dayKeyFromTimestamp(row.createdAt) >= fromKey && dayKeyFromTimestamp(row.createdAt) <= toKey);
   const manualRows = store.financeManualRevenue.filter(row =>
@@ -6231,6 +6298,9 @@ function renderFinancePage() {
   const fromText = formatDate(dateFromKey(fromKey), { day: "numeric", month: "long", year: "numeric" });
   const toText = formatDate(dateFromKey(toKey), { day: "numeric", month: "long", year: "numeric" });
   const dateText = fromKey === toKey ? fromText : `${fromText} sampai ${toText}`;
+  const chartFromText = formatDate(dateFromKey(chartFromKey), { day: "numeric", month: "long", year: "numeric" });
+  const chartToText = formatDate(dateFromKey(chartToKey), { day: "numeric", month: "long", year: "numeric" });
+  const chartDateText = chartFromKey === chartToKey ? chartFromText : `${chartFromText} sampai ${chartToText}`;
 
   return `${pageHeading("Keuangan", `Laporan omzet, pendapatan KALAP, dan pembagian hasil pada ${dateText}.`, financeRangeControls())}
     <section class="stats-grid">
@@ -6240,8 +6310,8 @@ function renderFinancePage() {
       ${statCard("Unit terjual", `${integer(soldQty)} unit`, "▣", "Jumlah item dari transaksi POS")}
       ${statCard("Menu terjual", integer(menuKeys.size), "▤", "Jumlah jenis menu dari transaksi POS")}
     </section>
-    <section class="panel" style="margin-bottom:15px">${panelHeader("Grafik penjualan", `Omzet harian pada ${dateText}`)}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div></section>
-    <section class="panel" style="margin-bottom:15px">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${dateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Grafik menggabungkan transaksi POS dan pencatatan omzet manual. Nilai transfer mitra serta keuntungan KALAP dari input manual masuk ke masing-masing bagian.</div></section>
+    <section class="panel" style="margin-bottom:15px">${panelHeader("Grafik penjualan", `Omzet harian pada ${chartDateText}`, financeChartRangeControls())}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div></section>
+    <section class="panel" style="margin-bottom:15px">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${chartDateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Kedua grafik mengikuti satu rentang tanggal grafik di atas, terpisah dari filter informasi keuangan. Grafik menggabungkan transaksi POS dan pencatatan omzet manual. Nilai transfer mitra serta keuntungan KALAP dari input manual masuk ke masing-masing bagian.</div></section>
     ${renderManualRevenueSection(fromKey, toKey)}
     ${renderMonthlyBookSection()}`;
 }
@@ -6251,6 +6321,12 @@ function renderClosingPage() {
   const selectedHeader=store.dailyClosings.find(row=>row.id===selectedClosingDateKey);
   const selectedStatus=String(selectedHeader?.status || "");
   const selectedDateIsToday=selectedClosingDateKey===today;
+  const selectedDateIsHistorical=selectedClosingDateKey<today;
+  const selectedDateIsFuture=selectedClosingDateKey>today;
+  const canCloseSelectedDate=!selectedDateIsFuture && (
+    (selectedDateIsToday && ["superadmin", "spv"].includes(profile?.role))
+    || (selectedDateIsHistorical && profile?.role === "superadmin")
+  );
   const canCancelSelectedClosing = profile?.role === "superadmin" && ["closed", "reopening"].includes(selectedStatus);
   const historyFiltered=closedDays.filter(row=>{const q=closingHistorySearchQuery.trim().toLowerCase();return !q||[row.id,row.closedByName].some(value=>String(value||"").toLowerCase().includes(q));});
   const historyPages=Math.max(1,Math.ceil(historyFiltered.length/closingPageSize));closingHistoryPage=Math.min(closingHistoryPage,historyPages);
@@ -6265,14 +6341,16 @@ function renderClosingPage() {
       : selectedStatus === "closing"
         ? `<span class="status pending">Closing sedang diproses…</span>`
         : selectedStatus === "reopened"
-          ? `<span class="status neutral">Closing tanggal ini sudah dibatalkan</span>${selectedDateIsToday ? `<button class="btn btn-primary" id="close-day-btn">Tutup ulang penjualan hari ini</button>` : ""}`
-          : selectedDateIsToday
-            ? `<button class="btn btn-primary" id="close-day-btn">Tutup penjualan hari ini</button>`
-            : `<span class="status neutral">Belum ada closing pada tanggal ini</span>`;
+          ? `<span class="status neutral">Closing tanggal ini sudah dibatalkan</span>${canCloseSelectedDate ? `<button class="btn btn-primary" id="close-day-btn">${selectedDateIsToday ? "Tutup ulang penjualan hari ini" : "Tutup ulang tanggal ini"}</button>` : ""}`
+          : canCloseSelectedDate
+            ? `<button class="btn btn-primary" id="close-day-btn">${selectedDateIsToday ? "Tutup penjualan hari ini" : "Tutup tanggal ini"}</button>`
+            : selectedDateIsFuture
+              ? `<span class="status neutral">Tanggal yang akan datang belum dapat di-closing</span>`
+              : `<span class="status neutral">Belum ada closing pada tanggal ini · hanya Superadmin yang dapat menutup tanggal lampau</span>`;
   const selectedDateText=formatDate(dateFromKey(selectedClosingDateKey),{day:"numeric",month:"long",year:"numeric"});
   const payments=selectedHeader?.paymentBreakdown||{cash:0,qris:0,transfer:0,kalap_operational:0};
   const operationalItems=selectedHeader?.operationalItems||[];
-  return `${pageHeading("Closing harian", "Tutup penjualan hari ini dan pilih tanggal untuk melihat laporan closing sebelumnya.", `<input type="date" id="closing-date-select" value="${selectedClosingDateKey}" aria-label="Pilih tanggal closing">${closeAction}`)}
+  return `${pageHeading("Closing harian", "Tutup penjualan hari ini atau tanggal sebelumnya yang terlewat, lalu pilih tanggal untuk melihat laporan closing.", `<input type="date" id="closing-date-select" max="${today}" value="${selectedClosingDateKey}" aria-label="Pilih tanggal closing">${closeAction}`)}
     <section class="stats-grid">${statCard("Total penjualan",money(selectedHeader?.salesTotal||0),"↗",selectedHeader?selectedDateText:"Pilih tanggal yang sudah closing")}${statCard("Stok terjual",integer(selectedHeader?.soldQty||0),"▣","Total unit terjual")}${statCard("Sisa stok",integer(selectedHeader?.totalRemaining||0),"▤","Stok pada saat closing")}${statCard("Total transaksi",integer(selectedHeader?.transactionCount||0),"▦","Transaksi pada tanggal terpilih")}</section>
     <section class="panel" style="margin-bottom:15px">${panelHeader("Metode pembayaran",`Rincian penerimaan dan beban pada ${selectedDateText}`)}
       <div class="daily-payment-grid"><div class="daily-payment-card"><small>Cash / Tunai</small><strong>${money(payments.cash||0)}</strong></div><div class="daily-payment-card"><small>QRIS</small><strong>${money(payments.qris||0)}</strong></div><div class="daily-payment-card"><small>Transfer</small><strong>${money(payments.transfer||0)}</strong></div><div class="daily-payment-card"><small>Operasional</small><strong>${money(payments.kalap_operational||0)}</strong></div></div>
@@ -6781,7 +6859,22 @@ function attachPageEvents() {
       const range = normalizeDateRange(from, to);
       financeFromDate = range.from;
       financeToDate = range.to;
-      subscribeFinanceRange(financeFromDate, financeToDate);
+      subscribeFinanceRange(financeFromDate, financeToDate, financeChartFromDate, financeChartToDate);
+      renderPage();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  $("#apply-finance-chart-range")?.addEventListener("click", () => {
+    const from = $("#finance-chart-from")?.value || "";
+    const to = $("#finance-chart-to")?.value || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+      return toast("Pilih tanggal awal dan tanggal akhir grafik terlebih dahulu.", "error");
+    }
+    try {
+      const range = normalizeDateRange(from, to);
+      financeChartFromDate = range.from;
+      financeChartToDate = range.to;
+      financeChartRangeCustomized = true;
+      subscribeFinanceRange(financeFromDate, financeToDate, financeChartFromDate, financeChartToDate);
       renderPage();
     } catch (error) { toast(error.message, "error"); }
   });
@@ -7422,24 +7515,39 @@ async function reopenBusinessDay(button) {
 
 async function closeBusinessDay(button) {
   requireRole("superadmin", "spv");
-  const dateKey = jakartaDateKey(new Date());
+  const todayKey = jakartaDateKey(new Date());
+  const dateKey = selectedClosingDateKey || todayKey;
+  const isHistoricalClosing = dateKey < todayKey;
+  if (dateKey > todayKey) return toast("Tanggal yang akan datang belum dapat di-closing.", "error");
+  if (isHistoricalClosing && profile?.role !== "superadmin") {
+    return toast("Closing untuk tanggal sebelumnya hanya dapat dilakukan Superadmin.", "error");
+  }
   const existingDay = store.dailyClosings.find(row => row.id === dateKey);
-  if (existingDay?.status === "closed") return toast("Closing hari ini sudah selesai.", "error");
+  if (existingDay?.status === "closed") return toast("Closing tanggal ini sudah selesai.", "error");
   if (existingDay?.status === "closing") return toast("Closing sedang diproses. Tunggu sampai proses selesai.", "error");
-  const ok = await kalapConfirm(`Tutup penjualan KALAP untuk ${formatDate(dateFromKey(dateKey),{day:"numeric",month:"long",year:"numeric"})}?\n\nSetelah ditutup, kasir tidak dapat membuat transaksi baru untuk tanggal ini. Sisa stok mitra akan dikosongkan menjadi 0; mitra dapat mengirim stok baru pada hari berikutnya. Riwayat sisa stok tetap tersimpan pada ringkasan closing.`, {title:"Closing harian", confirmText:"Tutup hari ini", danger:true});
+  const dateLabel = formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" });
+  const confirmMessage = isHistoricalClosing
+    ? `Buat closing historis untuk ${dateLabel}?\n\nSistem akan merekap transaksi dan pergerakan stok pada tanggal tersebut sebagai arsip. Stok menu dan transaksi hari berjalan TIDAK akan diubah atau di-reset.`
+    : `Tutup penjualan KALAP untuk ${dateLabel}?\n\nSetelah ditutup, kasir tidak dapat membuat transaksi baru untuk tanggal ini. Sisa stok mitra akan dikosongkan menjadi 0; mitra dapat mengirim stok baru pada hari berikutnya. Riwayat sisa stok tetap tersimpan pada ringkasan closing.`;
+  const ok = await kalapConfirm(confirmMessage, {
+    title: isHistoricalClosing ? "Closing tanggal sebelumnya" : "Closing harian",
+    confirmText: isHistoricalClosing ? "Simpan closing historis" : "Tutup hari ini",
+    danger: !isHistoricalClosing
+  });
   if (!ok) return;
-  setBusy(button, true, "Menutup hari...");
+  setBusy(button, true, isHistoricalClosing ? "Menyimpan closing historis..." : "Menutup hari...");
   const headerRef = doc(db, "dailyClosings", dateKey);
   try {
-    await rolloverPartnerStocksForDate(dateKey);
+    if (!isHistoricalClosing) await rolloverPartnerStocksForDate(dateKey);
     await runTransaction(db, async tx => {
       const current = await tx.get(headerRef);
       if (current.exists() && ["closing", "closed", "reopening"].includes(current.data().status)) {
-        throw new Error(current.data().status === "closed" ? "Hari ini sudah ditutup." : "Proses closing sedang berjalan. Muat ulang beberapa saat lagi.");
+        throw new Error(current.data().status === "closed" ? "Tanggal ini sudah ditutup." : "Proses closing sedang berjalan. Muat ulang beberapa saat lagi.");
       }
       tx.set(headerRef, {
         dateKey, status: "closing", startedAt: serverTimestamp(), closedAt: null,
         startedByUid: profile.uid, startedByName: profile.displayName || profile.email || "Staff",
+        historicalCloseOnly: isHistoricalClosing,
         createdAt: current.exists() ? current.data().createdAt || serverTimestamp() : serverTimestamp()
       }, { merge: true });
     });
@@ -7447,29 +7555,44 @@ async function closeBusinessDay(button) {
     const start = dateFromKey(dateKey);
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
     const startTs = Timestamp.fromDate(start), endTs = Timestamp.fromDate(end);
-    const [menusSnap, partnersSnap, txSnap, movementsSnap] = await Promise.all([
+    const movementQueries = [query(collection(db, "stockMovements"), where("createdAt", ">=", startTs), where("createdAt", "<", endTs))];
+    if (isHistoricalClosing) movementQueries.push(query(collection(db, "stockMovements"), where("businessDate", "==", dateKey), limit(10000)));
+    const [menusSnap, partnersSnap, txSnap, movementSnaps] = await Promise.all([
       getDocs(collection(db, "menus")),
       getDocs(collection(db, "partners")),
       getDocs(query(collection(db, "transactions"), where("createdAt", ">=", startTs), where("createdAt", "<", endTs))),
-      getDocs(query(collection(db, "stockMovements"), where("createdAt", ">=", startTs), where("createdAt", "<", endTs)))
+      Promise.all(movementQueries.map(movementQuery => getDocs(movementQuery)))
     ]);
     const menus = menusSnap.docs.map(item => ({ id: item.id, ...item.data() }));
     const partnerMenuDocs = menusSnap.docs.filter(item => isPartnerStockMenu(item.data()));
-    // Snapshot saldo harian efektif sebelum stok dikosongkan. Snapshot disimpan
-    // pada header closing agar dapat dipulihkan berulang kali secara idempoten.
+    const movementDocMap = new Map();
+    movementSnaps.forEach(snap => snap.docs.forEach(item => movementDocMap.set(item.id, item)));
+    const movements = [...movementDocMap.values()].map(item => item.data());
+    const closingMovements = isHistoricalClosing
+      ? movements.filter(row => movementBelongsToBusinessDate(row, dateKey))
+      : movements;
+    const historicalNetByMenu = new Map();
+    if (isHistoricalClosing) {
+      for (const movement of closingMovements) {
+        const menuId = String(movement.menuId || "");
+        if (!menuId) continue;
+        const delta = movementStockDelta(movement);
+        if (Number.isSafeInteger(delta)) historicalNetByMenu.set(menuId, (historicalNetByMenu.get(menuId) || 0) + delta);
+      }
+    }
+    // Simpan snapshot historical dari ledger tanggal terpilih saja. Tidak menulis
+    // saldo ke dokumen menu saat menutup hari yang sudah berlalu.
     const stockBeforeClosing = partnerMenuDocs.map(item => {
       const data = item.data();
-      return {
-        menuId: item.id,
-        stock: menuStockForDate(data, dateKey, false),
-        stockBusinessDate: dateKey
-      };
+      const stock = isHistoricalClosing
+        ? Math.max(0, Number(historicalNetByMenu.get(item.id) || 0))
+        : menuStockForDate(data, dateKey, false);
+      return { menuId: item.id, stock, stockBusinessDate: dateKey };
     });
     if (stockBeforeClosing.length > 5000 || new TextEncoder().encode(JSON.stringify(stockBeforeClosing)).length > 500000) {
       throw new Error("Snapshot stok terlalu besar untuk disimpan dalam satu closing. Hubungi pengelola sistem sebelum menutup hari ini.");
     }
     const transactions = txSnap.docs.map(item => ({ id: item.id, ...item.data() })).filter(item => item.status !== "cancelled");
-    const movements = movementsSnap.docs.map(item => item.data());
     const grouped = new Map(partnersSnap.docs.map(item => [item.id, {
       partnerId: item.id, partnerName: item.data().name || "Mitra", items: [], totalRemaining: 0
     }]));
@@ -7477,10 +7600,12 @@ async function closeBusinessDay(button) {
       if (!menu.partnerId) continue;
       if (!grouped.has(menu.partnerId)) grouped.set(menu.partnerId, { partnerId: menu.partnerId, partnerName: menu.partnerName || "Mitra", items: [], totalRemaining: 0 });
       const group = grouped.get(menu.partnerId);
-      const menuMovements = movements.filter(row => row.menuId === menu.id);
+      const menuMovements = closingMovements.filter(row => row.menuId === menu.id);
       const soldQty = menuMovements.filter(row => row.type === "sale").reduce((sum,row)=>sum+Number(row.qty||0),0) - menuMovements.filter(row => row.type === "sale_cancel").reduce((sum,row)=>sum+Number(row.qty||0),0);
       const receivedQty = menuMovements.filter(row => row.type === "in").reduce((sum,row)=>sum+Number(row.qty||0),0);
-      const remainingStock = menuStockForDate(menu, dateKey, false);
+      const remainingStock = isHistoricalClosing
+        ? Math.max(0, Number(historicalNetByMenu.get(menu.id) || 0))
+        : menuStockForDate(menu, dateKey, false);
       group.totalRemaining += remainingStock;
       group.items.push({ menuId: menu.id, menuName: menu.name || "Menu", barcode: menu.barcode || "", price: Number(menu.price||0), active: menu.active !== false, soldQty, receivedQty, remainingStock });
     }
@@ -7499,8 +7624,8 @@ async function closeBusinessDay(button) {
       }
     }
     const operationalItems = [...operationalItemsMap.values()];
-    const soldQty = movements.filter(row=>row.type==="sale").reduce((sum,row)=>sum+Number(row.qty||0),0) - movements.filter(row=>row.type==="sale_cancel").reduce((sum,row)=>sum+Number(row.qty||0),0);
-    const receivedQty = movements.filter(row=>row.type==="in").reduce((sum,row)=>sum+Number(row.qty||0),0);
+    const soldQty = closingMovements.filter(row=>row.type==="sale").reduce((sum,row)=>sum+Number(row.qty||0),0) - closingMovements.filter(row=>row.type==="sale_cancel").reduce((sum,row)=>sum+Number(row.qty||0),0);
+    const receivedQty = closingMovements.filter(row=>row.type==="in").reduce((sum,row)=>sum+Number(row.qty||0),0);
     const totalRemaining = groups.reduce((sum,row)=>sum+row.totalRemaining,0);
     const batch = writeBatch(db);
     for (const group of groups) {
@@ -7514,6 +7639,7 @@ async function closeBusinessDay(button) {
     batch.update(headerRef, {
       status: "closed", closedAt: serverTimestamp(), closedByUid: profile.uid,
       closedByName: profile.displayName || profile.email || "Staff",
+      historicalCloseOnly: isHistoricalClosing,
       salesTotal, transactionCount: transactions.length, soldQty, receivedQty,
       paymentBreakdown, operationalItems,
       totalRemaining, partnerCount: groups.length,
@@ -7521,20 +7647,24 @@ async function closeBusinessDay(button) {
       updatedAt: serverTimestamp()
     });
     await batch.commit();
-    // Riwayat sisa sudah tersimpan pada ringkasan; saldo operasional Mitra dikosongkan.
-    for (let i = 0; i < partnerMenuDocs.length; i += 450) {
-      const stockResetBatch = writeBatch(db);
-      partnerMenuDocs.slice(i, i + 450).forEach(item => stockResetBatch.update(item.ref, {
-        stock: 0, stockBusinessDate: "closed", updatedAt: serverTimestamp()
-      }));
-      await stockResetBatch.commit();
+    // Penutupan historis hanya membuat arsip. Reset saldo hanya dijalankan untuk tanggal hari ini.
+    if (!isHistoricalClosing) {
+      for (let i = 0; i < partnerMenuDocs.length; i += 450) {
+        const stockResetBatch = writeBatch(db);
+        partnerMenuDocs.slice(i, i + 450).forEach(item => stockResetBatch.update(item.ref, {
+          stock: 0, stockBusinessDate: "closed", updatedAt: serverTimestamp()
+        }));
+        await stockResetBatch.commit();
+      }
     }
     selectedClosingDateKey = dateKey;
     closingSearchQuery = "";
     closingHistoryPage = 1;
     closingSummaryPage = 1;
     subscribeClosingSummaries(dateKey);
-    toast(`Closing ${dateKey} berhasil. ${integer(transactions.length)} transaksi dan sisa ${integer(totalRemaining)} unit tercatat.`, "success");
+    toast(isHistoricalClosing
+      ? `Closing historis ${dateKey} berhasil disimpan. Stok dan transaksi hari berjalan tidak diubah.`
+      : `Closing ${dateKey} berhasil. ${integer(transactions.length)} transaksi dan sisa ${integer(totalRemaining)} unit tercatat.`, "success");
     renderPage();
   } catch (error) {
     console.error("Daily closing failed", error);
@@ -9298,7 +9428,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.35", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.36", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});

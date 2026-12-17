@@ -1,4 +1,4 @@
-# KALAP Management System v2.2.35
+# KALAP Management System v2.2.36
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -40,8 +40,15 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.35.
-- `service-worker.js`: cache shell v2.2.35 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.36.
+- `service-worker.js`: cache shell v2.2.36 agar file baru dimuat.
 - `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.
+
+
+## Revisi v2.2.36 — Closing historis dan filter grafik Keuangan
+
+- Superadmin dapat membuat closing untuk tanggal lampau yang belum ditutup. Closing historis menyimpan arsip transaksi dan ringkasan stok berdasarkan ledger tanggal terpilih tanpa mengubah saldo stok maupun transaksi hari berjalan.
+- Filter tanggal grafik penjualan dan diagram omzet/keuntungan pada halaman Keuangan menjadi satu rentang bersama yang terpisah dari filter tanggal informasi keuangan.
+- Kedua grafik Keuangan menggunakan rentang tanggal dan sumber data transaksi/omzet manual yang sama seperti grafik pada Dashboard.
