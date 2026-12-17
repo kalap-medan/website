@@ -1,4 +1,10 @@
-# KALAP Management System v2.2.34
+# KALAP Management System v2.2.35
+
+## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
+
+- Harga pada bagian **Menu milik Anda** dipaksa tampil merah dengan selector yang mengatasi aturan warna umum pada baris ringkasan.
+- Jumlah terjual bulan ini pada bagian **Menu milik Anda** tetap merah.
+- Warna hijau untuk unit stok masuk, jumlah diajukan, dan nilai penambahan (+) dibuat lebih cerah (`#00A83B`).
 
 ## Revisi v2.2.34 — Penyempurnaan tampilan akun Mitra
 
@@ -34,8 +40,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.33.
-- `service-worker.js`: cache shell v2.2.33 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.35.
+- `service-worker.js`: cache shell v2.2.35 agar file baru dimuat.
 - `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.
