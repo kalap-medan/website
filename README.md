@@ -1,4 +1,4 @@
-# KALAP Management System v2.2.36
+# KALAP Management System v2.2.37
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -40,8 +40,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.36.
-- `service-worker.js`: cache shell v2.2.36 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.37.
+- `service-worker.js`: cache shell v2.2.37 agar file baru dimuat.
 - `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.
@@ -52,3 +52,13 @@ Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh 
 - Superadmin dapat membuat closing untuk tanggal lampau yang belum ditutup. Closing historis menyimpan arsip transaksi dan ringkasan stok berdasarkan ledger tanggal terpilih tanpa mengubah saldo stok maupun transaksi hari berjalan.
 - Filter tanggal grafik penjualan dan diagram omzet/keuntungan pada halaman Keuangan menjadi satu rentang bersama yang terpisah dari filter tanggal informasi keuangan.
 - Kedua grafik Keuangan menggunakan rentang tanggal dan sumber data transaksi/omzet manual yang sama seperti grafik pada Dashboard.
+
+
+## Revisi v2.2.37 — Optimasi persetujuan stok Mitra
+
+- Persetujuan satu pengajuan Mitra tidak lagi menjalankan sinkronisasi saldo untuk seluruh katalog menu dan seluruh pergerakan stok harian.
+- Jika tanggal saldo menu mitra belum selaras, saldo direkonstruksi dari ledger tanggal bisnis untuk menu yang sedang diproses saja; ledger lama tanpa `businessDate` memiliki fallback berdasarkan tanggal `createdAt`.
+- Proses kedaluwarsa pengajuan tidak lagi dijalankan sebagai pekerjaan sampingan setiap kali pengajuan diterima; mekanisme pembaruan kedaluwarsa pada halaman Pengajuan Stok tetap tersedia.
+- Data pergerakan stok hari ini dipakai bersama oleh halaman Pengajuan Stok dan Manajemen Mitra pada akun Superadmin saat keduanya memakai tanggal yang sama, sehingga listener yang sama tidak dibuka dua kali.
+- Klik persetujuan ganda untuk pengajuan yang sama dicegah selama proses berjalan. Pesan kuota Firestore juga dibuat lebih jelas.
+- `firestore.rules` dan `firestore.indexes.json` tidak diubah.
