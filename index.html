@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.38">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.39">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.38">
-  <title>KALAP Management System v2.2.38</title>
+  <meta name="application-version" content="2.2.39">
+  <title>KALAP Management System v2.2.39</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1309,7 +1309,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.38</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.39</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1409,6 +1409,7 @@ let historySearchQuery = "";
 let historyCurrentPage = 1;
 const historyPageSize = 10;
 let lastPartnerStickerStatusSignature = "";
+let partnerStickerStatusExpiryTimeout = null;
 let dashboardRenderFrameQueued = false;
 let dashboardFrom = (() => { const d = new Date(); d.setDate(d.getDate() - 29); return jakartaDateKey(d); })();
 let dashboardTo = jakartaDateKey(new Date());
@@ -6180,7 +6181,7 @@ function renderStockPage() {
   return `${pageHeading(catalogOnly ? "Menu & persediaan" : "Pemantauan stok", catalogOnly ? "Kelola daftar menu, mitra, harga, dan status menu KALAP." : "Pantau daftar menu dan ketersediaan stok hari ini.")}
     ${stats}
     <section class="panel">
-      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="menu-export-actions">${catalogOnly ? '<button class="btn btn-light" data-export-menus>Ekspor Semua Menu (CSV)</button><button class="btn btn-primary" data-export-today-menus-pdf>Ekspor Menu Tersedia Hari Ini (PDF)</button><button class="btn btn-primary" data-export-active-menus-pdf>Ekspor Menu Aktif (PDF)</button><button class="btn btn-danger" data-export-inactive-menus-pdf>Ekspor Menu Nonaktif (PDF)</button>' : '<button class="btn btn-light" data-export-menus>Ekspor Semua Menu (CSV)</button>'}</div>`)}
+      ${panelHeader("Semua menu KALAP", `${integer(filteredMenus.length)} dari ${integer(allMenus.length)} menu`, `<div class="menu-export-actions">${catalogOnly ? '<button class="btn btn-light" data-export-menus>Ekspor Menu Aktif (CSV)</button><button class="btn btn-primary" data-export-today-menus-pdf>Ekspor Menu Tersedia Hari Ini (PDF)</button><button class="btn btn-primary" data-export-active-menus-pdf>Ekspor Menu Aktif (PDF)</button><button class="btn btn-danger" data-export-inactive-menus-pdf>Ekspor Menu Nonaktif (PDF)</button>' : '<button class="btn btn-light" data-export-menus>Ekspor Menu Aktif (CSV)</button>'}</div>`)}
       <div class="table-toolbar"><input id="menu-search" type="search" value="${escapeHtml(menuListSearchQuery)}" placeholder="Cari nama menu, mitra, atau ID QR..."><select id="menu-status-filter"><option value="all" ${menuStatusFilter === "all" ? "selected" : ""}>Semua status</option><option value="active" ${menuStatusFilter === "active" ? "selected" : ""}>Aktif</option><option value="inactive" ${menuStatusFilter === "inactive" ? "selected" : ""}>Nonaktif</option></select></div>
       <div class="table-wrap"><table id="all-menu-table"><thead><tr><th>Nama menu</th><th>Mitra</th><th>Harga jual</th>${stockColumn}<th>ID QR</th><th>Status</th>${profile.role === "superadmin" ? "<th>Aksi</th>" : ""}</tr></thead><tbody>${visibleMenus.length ? visibleMenus.map(menu => `<tr data-menu-row><td><strong>${escapeHtml(menu.name)}</strong></td><td>${escapeHtml(menu.partnerName || "—")}</td><td>${money(menu.price)}</td>${stockCell(menu)}<td><code>${escapeHtml(menuQrPayload(menu))}</code></td><td><span class="status ${menu.active !== false ? "success" : "inactive"}">${menu.active !== false ? "Aktif" : "Nonaktif"}</span></td>${profile.role === "superadmin" ? `<td><div class="account-actions"><button class="action-link" data-edit-menu="${menu.id}">Edit</button><button class="action-link danger-link" data-delete-menu="${menu.id}">Hapus</button></div></td>` : ""}</tr>`).join("") : `<tr><td colspan="${emptyColspan}" class="table-empty">Tidak ada menu yang cocok dengan pencarian.</td></tr>`}</tbody></table></div>
       <div class="pagination-row"><span class="helper-text">Halaman ${menuListCurrentPage} dari ${pages} · ${integer(filteredMenus.length)} menu</span><div class="page-buttons"><button type="button" data-menu-list-page="prev" ${menuListCurrentPage <= 1 ? "disabled" : ""} aria-label="Sebelumnya" title="Sebelumnya">‹</button><button type="button" data-menu-list-page="next" ${menuListCurrentPage >= pages ? "disabled" : ""} aria-label="Berikutnya" title="Berikutnya">›</button></div></div>
@@ -6911,15 +6912,39 @@ function renderLabelsPage() {
 const PARTNER_STICKER_PRINT_STATUS_TTL_MS = 24 * 60 * 60 * 1000;
 function isPartnerStickerPrintStatusActive(row, now = Date.now()) {
   if (row?.status !== "printed") return false;
-  const printedAt = asDate(row.printedAt || row.updatedAt);
+  // The 24-hour window starts only when the admin has completed the print dialog.
+  const printedAt = asDate(row.printedAt);
   if (!printedAt || Number.isNaN(printedAt.getTime())) return false;
-  return now - printedAt.getTime() < PARTNER_STICKER_PRINT_STATUS_TTL_MS;
+  const elapsed = now - printedAt.getTime();
+  return elapsed < PARTNER_STICKER_PRINT_STATUS_TTL_MS;
 }
 function partnerStickerStatusSignature() {
   const partnerId = String(profile?.partnerId || "");
   return store.labelPrintRequests.filter(row => row.partnerId === partnerId && row.status === "printed")
-    .map(row => `${row.id}:${asDate(row.printedAt || row.updatedAt)?.getTime() || 0}:${isPartnerStickerPrintStatusActive(row) ? "active" : "expired"}`)
+    .map(row => `${row.id}:${asDate(row.printedAt)?.getTime() || 0}:${isPartnerStickerPrintStatusActive(row) ? "active" : "expired"}`)
     .sort().join("|");
+}
+
+function schedulePartnerStickerStatusExpiry() {
+  if (partnerStickerStatusExpiryTimeout !== null) {
+    clearTimeout(partnerStickerStatusExpiryTimeout);
+    partnerStickerStatusExpiryTimeout = null;
+  }
+  if (profile?.role !== "partner" || activePage !== "partnerSticker") return;
+  const partnerId = String(profile?.partnerId || "");
+  const now = Date.now();
+  const nextExpiry = store.labelPrintRequests
+    .filter(row => row.partnerId === partnerId && row.status === "printed")
+    .map(row => asDate(row.printedAt)?.getTime())
+    .filter(printedAt => Number.isFinite(printedAt))
+    .map(printedAt => printedAt + PARTNER_STICKER_PRINT_STATUS_TTL_MS)
+    .filter(expiryAt => expiryAt > now)
+    .sort((a, b) => a - b)[0];
+  if (!nextExpiry) return;
+  partnerStickerStatusExpiryTimeout = setTimeout(() => {
+    partnerStickerStatusExpiryTimeout = null;
+    if (profile?.role === "partner" && activePage === "partnerSticker") renderPage();
+  }, Math.max(0, nextExpiry - Date.now() + 20));
 }
 
 function renderPartnerStickerPage() {
@@ -6929,8 +6954,14 @@ function renderPartnerStickerPage() {
   const pendingCount = requests.filter(row => row.status === "pending").length;
   const printedCount = requests.filter(isPartnerStickerPrintStatusActive).length;
   lastPartnerStickerStatusSignature = partnerStickerStatusSignature();
-  const statusLabel = pendingCount > 0 ? "Menunggu dicetak" : printedCount > 0 ? "Sudah dicetak" : "Belum ada pengajuan";
-  const statusClass = pendingCount > 0 ? "pending" : printedCount > 0 ? "success" : "neutral";
+  schedulePartnerStickerStatusExpiry();
+  const statusBadges = [
+    pendingCount > 0 ? `<span class="status pending">Belum dicetak · ${integer(pendingCount)}</span>` : "",
+    printedCount > 0 ? `<span class="status success">Sudah dicetak · ${integer(printedCount)}</span>` : ""
+  ].filter(Boolean).join("");
+  const statusBadgeGroup = statusBadges
+    ? `<div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${statusBadges}</div>`
+    : "";
   const pages = Math.max(1, Math.ceil(menus.length / partnerStickerPageSize));
   partnerStickerCurrentPage = Math.min(Math.max(1, partnerStickerCurrentPage), pages);
   const start = (partnerStickerCurrentPage - 1) * partnerStickerPageSize;
@@ -6943,8 +6974,7 @@ function renderPartnerStickerPage() {
     : "";
   return `${pageHeading("Cetak stiker", "Ketuk nama menu untuk memasukkan jumlah stiker yang ingin dicetak.", `<span class="status neutral">30 × 40 mm</span>`)}
     <section class="panel">
-      ${panelHeader("Daftar menu cetak stiker", `${integer(menus.length)} menu aktif milik Anda`, `<span class="status ${statusClass}">${statusLabel}</span>`)}
-      <div class="helper-text" style="margin:-5px 0 13px">${integer(printedCount)} pengajuan sudah dicetak · ${integer(pendingCount)} menunggu dicetak</div>
+      ${panelHeader("Daftar menu cetak stiker", `${integer(menus.length)} menu aktif milik Anda`, statusBadgeGroup)}
       ${menus.length ? `<div class="partner-action-menu-grid">${visibleMenus.map(menu => `<button type="button" class="partner-action-menu" data-partner-sticker-menu="${escapeHtml(menu.id)}"><span class="partner-action-menu-copy"><strong class="partner-action-menu-name">${escapeHtml(menu.name || "Menu")}</strong><small class="partner-action-menu-meta">${money(menu.price || 0)}</small></span><span class="partner-action-menu-cta">Pilih menu <span aria-hidden="true">›</span></span></button>`).join("")}</div>${pagination}` : `<div class="table-empty">Belum ada menu aktif yang terhubung dengan akun Mitra ini.</div>`}
     </section>`;
 }
@@ -8406,9 +8436,10 @@ function filterMenuRows() {
 function exportMenusCsv() {
   if(!["superadmin","spv"].includes(profile?.role)) return;
   const catalogOnly = profile.role === "superadmin";
-  const rows=[catalogOnly ? ["Nama menu","Mitra","Harga jual","ID QR","Status"] : ["Nama menu","Mitra","Harga jual","Stok","ID QR","Status"],...store.menus.filter(menu=>menu.deleted!==true).map(menu=>catalogOnly ? [menu.name,menu.partnerName||"",menu.price,menuQrPayload(menu),menu.active===false?"Nonaktif":"Aktif"] : [menu.name,menu.partnerName||"",menu.price,menuStockForDate(menu),menuQrPayload(menu),menu.active===false?"Nonaktif":"Aktif"])];
+  const activeMenus = store.menus.filter(menu => menu.deleted !== true && menu.active !== false);
+  const rows=[catalogOnly ? ["Nama menu","Mitra","Harga jual","ID QR","Status"] : ["Nama menu","Mitra","Harga jual","Stok","ID QR","Status"],...activeMenus.map(menu=>catalogOnly ? [menu.name,menu.partnerName||"",menu.price,menuQrPayload(menu),"Aktif"] : [menu.name,menu.partnerName||"",menu.price,menuStockForDate(menu),menuQrPayload(menu),"Aktif"])];
   const csv=rows.map(row=>row.map(value=>`"${String(value??"").replace(/"/g,'""')}"`).join(",")).join("\r\n");
-  const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8;"});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`KALAP-daftar-menu-${jakartaDateKey(new Date())}.csv`;a.click();URL.revokeObjectURL(url);
+  const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8;"});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`KALAP-menu-aktif-${jakartaDateKey(new Date())}.csv`;a.click();URL.revokeObjectURL(url);
 }
 
 function pdfSafeText(value) {
@@ -9618,7 +9649,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.38", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.39", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});

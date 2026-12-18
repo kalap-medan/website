@@ -1,4 +1,4 @@
-# KALAP Management System v2.2.38
+# KALAP Management System v2.2.39
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -38,6 +38,15 @@ Ekspor PDF menu aktif/nonaktif tetap menggunakan format KALAP dengan latar merah
 
 Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
+## Revisi v2.2.39 — Ekspor menu aktif dan masa tampil status stiker
+
+- Tombol CSV pada **Semua Menu KALAP** sekarang mengekspor hanya menu aktif yang belum dihapus. Menu nonaktif tidak lagi disertakan; nama berkas juga menggunakan `KALAP-menu-aktif`.
+- Ekspor PDF menu tersedia hari ini, menu aktif, dan menu nonaktif tetap dipertahankan.
+- Di halaman **Cetak stiker** Mitra, status tidak tampil sebelum ada pengajuan.
+- Pengajuan yang belum dicetak menampilkan status **Belum dicetak**. Setelah Admin menyelesaikan proses cetak, status berubah menjadi **Sudah dicetak**.
+- Status **Sudah dicetak** dihitung selama tepat 1 × 24 jam sejak `printedAt`, lalu disembunyikan otomatis. Jika ada beberapa pengajuan, status yang masih berlaku ditampilkan terpisah.
+- Tidak mengubah Firestore Rules, indeks, struktur koleksi, atau alur persetujuan stok.
+
 ## Revisi v2.2.38 — Perbaikan proses persetujuan stok
 
 - Menghapus pembacaan cadangan dua query besar hingga 10.000 catatan per query yang sebelumnya dijalankan ketika listener stok harian belum siap. Pembacaan cadangan tersebut dapat memperlambat persetujuan dan menghabiskan kuota Firestore.
@@ -49,8 +58,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.38.
-- `service-worker.js`: cache shell v2.2.38 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.39.
+- `service-worker.js`: cache shell v2.2.39 agar file baru dimuat.
 - `firestore.rules` dan `firestore.indexes.json` dipertahankan tanpa perubahan.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak perlu mengubah atau memublikasikan ulang Firestore Rules maupun indeks untuk revisi ini.
