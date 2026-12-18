@@ -1,4 +1,4 @@
-# KALAP Management System v2.2.37
+# KALAP Management System v2.2.38
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -38,13 +38,22 @@ Ekspor PDF menu aktif/nonaktif tetap menggunakan format KALAP dengan latar merah
 
 Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
+## Revisi v2.2.38 — Perbaikan proses persetujuan stok
+
+- Menghapus pembacaan cadangan dua query besar hingga 10.000 catatan per query yang sebelumnya dijalankan ketika listener stok harian belum siap. Pembacaan cadangan tersebut dapat memperlambat persetujuan dan menghabiskan kuota Firestore.
+- Menghapus pembacaan server tambahan untuk dokumen menu sebelum transaksi persetujuan.
+- Proses persetujuan sekarang menggunakan hasil listener stok harian yang sudah aktif. Jika data belum siap, proses menunggu sampai 12 detik; jika masih belum siap, persetujuan dibatalkan sebelum penulisan stok dilakukan.
+- Sinkronisasi saldo untuk menu yang tanggal saldonya belum sesuai tetap dihitung dari pergerakan stok pada tanggal bisnis yang sama, tetapi menggunakan data listener yang telah dimuat.
+- Pesan kesalahan kini menampilkan tahap dan kode error agar gangguan `unavailable`, kuota, batas waktu, dan konflik transaksi tidak disamakan dengan masalah internet.
+- Tidak mengubah alur input stok manual, tampilan halaman, Firestore Rules, indeks, atau skema koleksi.
+
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.37.
-- `service-worker.js`: cache shell v2.2.37 agar file baru dimuat.
-- `firestore.rules`, `firestore.indexes.json`, dan konfigurasi lainnya dipertahankan dari paket v2.2.30.
+- `index.html`: aplikasi KALAP v2.2.38.
+- `service-worker.js`: cache shell v2.2.38 agar file baru dimuat.
+- `firestore.rules` dan `firestore.indexes.json` dipertahankan tanpa perubahan.
 
-Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak ada perubahan Firestore Rules, indeks, atau skema Firestore.
+Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak perlu mengubah atau memublikasikan ulang Firestore Rules maupun indeks untuk revisi ini.
 
 
 ## Revisi v2.2.36 — Closing historis dan filter grafik Keuangan

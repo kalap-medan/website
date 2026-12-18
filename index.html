@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.37">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.38">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.37">
-  <title>KALAP Management System v2.2.37</title>
+  <meta name="application-version" content="2.2.38">
+  <title>KALAP Management System v2.2.38</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1309,7 +1309,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.37</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.38</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1499,8 +1499,14 @@ let store = {
 };
 let stockDailyUnsubscriber = null;
 let stockDailyMovementsReadyDateKey = "";
+let stockDailyMovementsErrorDateKey = "";
+let stockDailyMovementsError = null;
 let partnerManagementTodayUnsubscriber = null;
 let partnerManagementTodayDateKey = "";
+let partnerManagementTodayMovementsReadyDateKey = "";
+let partnerManagementTodayMovementsErrorDateKey = "";
+let partnerManagementTodayMovementsError = null;
+const stockMovementReadinessWaiters = new Map();
 let stockDailyDateKey = jakartaDateKey(new Date());
 let stockDailySearchQuery = "";
 let stockDailyCurrentPage = 1;
@@ -1928,16 +1934,20 @@ function friendlyError(error) {
   if (code.includes("resource-exhausted") || /quota\s*exceeded/i.test(String(error?.message || ""))) {
     return "Kuota baca/tulis Firestore sedang mencapai batas. Jangan klik persetujuan berulang kali; tunggu kuota pulih sebelum mencoba lagi.";
   }
-  if (code.includes("unavailable")) return "Layanan Firebase sedang tidak tersedia. Periksa koneksi internet.";
+  if (code.includes("unavailable")) return "Firestore tidak merespons permintaan. Ini tidak otomatis berarti internet perangkat bermasalah; layanan Firestore atau koneksi ke server dapat sedang terganggu. Jangan klik berulang kali.";
+  if (code.includes("deadline-exceeded") || code.includes("kalap/stock-movements-timeout")) return error?.message || "Permintaan Firestore melewati batas waktu. Periksa status layanan dan jangan ulangi klik berkali-kali.";
+  if (code.includes("aborted")) return "Transaksi stok berbenturan dengan perubahan lain. Muat ulang data pengajuan sebelum mencoba kembali.";
   return error?.message || "Terjadi kesalahan. Silakan coba kembali.";
 }
 function stockFirestoreError(action, error) {
-  if (error?.code === "permission-denied" && error?.kalapStockPhase) {
-    const phase = String(error.kalapStockPhase);
-    const rolloverPhase = error?.kalapRolloverPhase ? `; rincian sinkronisasi: ${error.kalapRolloverPhase}` : "";
-    return `${action} ditolak Firestore pada tahap: ${phase}${rolloverPhase}. Pastikan Firestore Rules terbaru sudah dipublikasikan. Detail: ${error.message || "Missing or insufficient permissions."}`;
-  }
-  return friendlyError(error);
+  const base = friendlyError(error);
+  const phase = String(error?.kalapStockPhase || "").trim();
+  const code = String(error?.code || "").trim();
+  if (!phase) return base;
+  const codeLabel = code ? ` (kode: ${code})` : "";
+  const rawDetail = String(error?.message || "").trim();
+  const detail = rawDetail && rawDetail !== base ? ` Detail teknis: ${rawDetail.slice(0, 220)}` : "";
+  return `${action} berhenti pada tahap: ${phase}${codeLabel}. ${base}${detail}`;
 }
 function setBusy(button, state, label = "Memproses...") {
   if (!button) return;
@@ -2770,8 +2780,8 @@ async function callApi(name, payload = {}) {
     const requestedQty = Number(payload.qty);
     if (!menuId || !Number.isInteger(requestedQty) || requestedQty < 1 || requestedQty > 100000) throw new Error("Jumlah stok tidak valid.");
     // Input manual tetap menjalankan sinkronisasi harian seperti sebelumnya.
-    // Persetujuan pengajuan Mitra hanya menyelaraskan menu yang diproses di dalam
-    // transaksi di bawah, sehingga tidak membaca/menulis seluruh katalog menu.
+    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog atau query ledger
+    // tambahan. Ia memakai hasil listener harian yang memang sudah aktif di sesi.
     if (!isFutureSchedule && !requestId) {
       stockPhase = "menyelaraskan saldo stok mitra hari berjalan dari catatan pergerakan";
       await rolloverPartnerStocksForDate(businessDate);
@@ -2779,49 +2789,14 @@ async function callApi(name, payload = {}) {
       await expireStaleStockRequestsForDate(businessDate);
     }
     if (isFutureSchedule && requestId) throw new Error("Pengajuan Mitra hanya dapat disetujui pada tanggal pengajuan. Untuk tanggal mendatang, gunakan input manual.");
+    let approvalLedgerRows = null;
+    if (requestId && !isFutureSchedule) {
+      stockPhase = "menunggu listener stok harian siap tanpa membaca ulang ledger";
+      approvalLedgerRows = await waitForStockMovementRows(businessDate);
+    }
     const menuRef = doc(db, "menus", menuId);
     const lockRef = doc(db, "stockRequestLocks", menuId);
     const movementRef = doc(collection(db, "stockMovements"));
-    let alignedPartnerStock = null;
-    if (requestId && !isFutureSchedule) {
-      stockPhase = "memeriksa saldo khusus menu yang sedang disetujui";
-      const menuSeedSnap = await getDocFromServer(menuRef);
-      if (menuSeedSnap.exists()) {
-        const menuSeed = menuSeedSnap.data();
-        if (isPartnerStockMenu(menuSeed) && String(menuSeed.stockBusinessDate || "") !== businessDate) {
-          let ledgerRows = stockDailyMovementsReadyDateKey === businessDate
-            ? store.dailyStockMovements
-            : null;
-          // Listener halaman membatasi masing-masing query sampai 3.000 dokumen.
-          // Jika mencapai batas itu, ambil ledger penuh dengan batas aman 10.000.
-          if (!Array.isArray(ledgerRows) || ledgerRows.length >= 3000) {
-            // Fallback ledger tanggal bisnis saat listener belum siap atau mencapai
-            // batas tampilannya. Query ini tetap khusus tanggal, bukan seluruh histori.
-            const start = dateFromKey(businessDate);
-            const end = new Date(start.getTime() + 86400000);
-            const byCreatedAt = query(collection(db, "stockMovements"),
-              where("createdAt", ">=", Timestamp.fromDate(start)),
-              where("createdAt", "<", Timestamp.fromDate(end)), limit(10000));
-            const byBusinessDate = query(collection(db, "stockMovements"),
-              where("businessDate", "==", businessDate), limit(10000));
-            const [createdSnap, businessSnap] = await Promise.all([
-              getDocsFromServer(byCreatedAt), getDocsFromServer(byBusinessDate)
-            ]);
-            const merged = new Map();
-            createdSnap.docs.forEach(item => merged.set(item.id, { id: item.id, ...item.data() }));
-            businessSnap.docs.forEach(item => merged.set(item.id, { id: item.id, ...item.data() }));
-            ledgerRows = [...merged.values()];
-          }
-          const menuMovementRows = ledgerRows.filter(row =>
-            String(row.menuId || "") === menuId && movementBelongsToBusinessDate(row, businessDate));
-          const ledgerBalance = menuMovementRows.reduce((sum, row) => {
-            const delta = movementStockDelta(row);
-            return Number.isSafeInteger(delta) ? sum + delta : sum;
-          }, 0);
-          alignedPartnerStock = Math.max(0, ledgerBalance);
-        }
-      }
-    }
     if (!requestId) {
       stockPhase = "memeriksa pengajuan lain untuk menu yang dipilih";
       // Pengajuan yang menunggu pada tanggal target tetap mencegah stok ganda.
@@ -2909,10 +2884,21 @@ async function callApi(name, payload = {}) {
           .filter(row => String(row.menuId || "") === menuId && movementBusinessDate(row) === businessDate);
         stockBefore = Math.max(0, scheduledRows.reduce((sum, row) => sum + movementStockDelta(row), 0));
       } else {
-        stockBefore = alignedPartnerStock !== null && isPartnerStockMenu(menu)
-          && String(menu.stockBusinessDate || "") !== businessDate
-          ? alignedPartnerStock
-          : menuStockForDate(menu, businessDate, false);
+        if (requestId && isPartnerStockMenu(menu)
+          && String(menu.stockBusinessDate || "") !== businessDate) {
+          if (!Array.isArray(approvalLedgerRows)) {
+            throw new Error("Data pergerakan stok hari ini belum tersedia. Muat ulang halaman Pengajuan Stok sebelum menyetujui.");
+          }
+          const menuMovementRows = approvalLedgerRows.filter(row =>
+            String(row.menuId || "") === menuId && movementBelongsToBusinessDate(row, businessDate));
+          const ledgerBalance = menuMovementRows.reduce((sum, row) => {
+            const delta = movementStockDelta(row);
+            return Number.isSafeInteger(delta) ? sum + delta : sum;
+          }, 0);
+          stockBefore = Math.max(0, ledgerBalance);
+        } else {
+          stockBefore = menuStockForDate(menu, businessDate, false);
+        }
       }
       const stockAfter = stockBefore + stockDelta;
       if (!Number.isSafeInteger(stockAfter) || stockAfter < 0) {
@@ -4333,7 +4319,13 @@ async function startApp() {
       safeUnsubscribe(financeUnsubscribers);
       safeUnsubscribe(manualCashBookUnsubscribers);
       if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
+      stockDailyMovementsReadyDateKey = "";
+      stockDailyMovementsErrorDateKey = "";
+      stockDailyMovementsError = null;
       if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
+      partnerManagementTodayMovementsReadyDateKey = "";
+      partnerManagementTodayMovementsErrorDateKey = "";
+      partnerManagementTodayMovementsError = null;
       if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
       if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
       if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
@@ -4448,6 +4440,11 @@ function stopPageSubscriptions() {
   // These named bindings are module-local; explicitly clear them as well.
   if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
   stockDailyMovementsReadyDateKey = "";
+  stockDailyMovementsErrorDateKey = "";
+  stockDailyMovementsError = null;
+  partnerManagementTodayMovementsReadyDateKey = "";
+  partnerManagementTodayMovementsErrorDateKey = "";
+  partnerManagementTodayMovementsError = null;
   if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
   partnerManagementTodayDateKey = "";
   if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
@@ -4774,7 +4771,7 @@ function startSubscriptions() {
   startAllRoleSubscriptions();
 }
 
-function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots = false, onInitialSnapshotsReady = null) {
+function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots = false, onInitialSnapshotsReady = null, onQueryError = onDataError) {
   const rowsByQuery = queries.map(() => waitForInitialSnapshots ? null : []);
   const firstSnapshotSeen = queries.map(() => false);
   const serverSnapshotSeen = queries.map(() => false);
@@ -4795,11 +4792,12 @@ function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots
     rowsByQuery[index] = snap.docs.map(item => ({ id: item.id, ...item.data() }));
     firstSnapshotSeen[index] = true;
     if (snap.metadata?.fromCache !== true) serverSnapshotSeen[index] = true;
-    notifyInitialReady();
     if (!waitForInitialSnapshots) {
       emitMergedRows();
+      notifyInitialReady();
       return;
     }
+    notifyInitialReady();
     const allFirstSnapshotsSeen = firstSnapshotSeen.every(Boolean);
     const allServerSnapshotsSeen = serverSnapshotSeen.every(Boolean);
     // Tampilkan cache gabungan sekali, lalu sinkronisasi server sekali setelah
@@ -4813,14 +4811,77 @@ function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots
     } else if (initialPhase === "server") {
       emitMergedRows();
     }
-  }, onDataError));
+  }, error => onQueryError(error, index)));
   return () => unsubscribers.forEach(unsubscribe => { try { unsubscribe(); } catch (_) {} });
+}
+
+function settleStockMovementReadiness(dateKey, rows = null, error = null) {
+  const waiters = stockMovementReadinessWaiters.get(String(dateKey || "")) || [];
+  if (!waiters.length) return;
+  stockMovementReadinessWaiters.delete(String(dateKey || ""));
+  waiters.forEach(waiter => {
+    clearTimeout(waiter.timer);
+    if (error) waiter.reject(error);
+    else waiter.resolve(Array.isArray(rows) ? rows.slice() : []);
+  });
+}
+
+function readyStockMovementRows(dateKey) {
+  const key = String(dateKey || "");
+  if (profile?.role === "superadmin" && partnerManagementTodayMovementsReadyDateKey === key) {
+    return store.partnerManagementTodayMovements.slice();
+  }
+  if (stockDailyMovementsReadyDateKey === key) return store.dailyStockMovements.slice();
+  return null;
+}
+
+async function waitForStockMovementRows(dateKey, timeoutMs = 12000) {
+  const key = String(dateKey || "");
+  const readyRows = readyStockMovementRows(key);
+  if (readyRows) return readyRows;
+  if (stockDailyMovementsErrorDateKey === key && stockDailyMovementsError) throw stockDailyMovementsError;
+  if (partnerManagementTodayMovementsErrorDateKey === key && partnerManagementTodayMovementsError) throw partnerManagementTodayMovementsError;
+
+  // Gunakan listener yang sudah berjalan. Hanya pasang listener bila belum ada;
+  // jangan membuat query getDocsFromServer tambahan saat tombol persetujuan ditekan.
+  if (profile?.role === "superadmin") {
+    if (partnerManagementTodayDateKey !== key
+      || (stockDailyDateKey !== key && !partnerManagementTodayUnsubscriber)) {
+      subscribePartnerManagementTodayMovements(key);
+    } else if (stockDailyDateKey === key && !stockDailyUnsubscriber) {
+      subscribeStockDailyDate(key);
+    }
+  } else if (stockDailyDateKey !== key || !stockDailyUnsubscriber) {
+    subscribeStockDailyDate(key);
+  }
+
+  const secondCheck = readyStockMovementRows(key);
+  if (secondCheck) return secondCheck;
+  return await new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      const current = stockMovementReadinessWaiters.get(key) || [];
+      const remaining = current.filter(item => item !== waiter);
+      if (remaining.length) stockMovementReadinessWaiters.set(key, remaining);
+      else stockMovementReadinessWaiters.delete(key);
+      const error = new Error("Data pergerakan stok hari ini belum selesai disinkronkan dari Firestore. Persetujuan dibatalkan tanpa menulis stok. Muat ulang halaman Pengajuan Stok dan tunggu data selesai dimuat.");
+      error.code = "kalap/stock-movements-timeout";
+      reject(error);
+    }, timeoutMs);
+    const current = stockMovementReadinessWaiters.get(key) || [];
+    current.push(waiter);
+    stockMovementReadinessWaiters.set(key, current);
+    const lastCheck = readyStockMovementRows(key);
+    if (lastCheck) settleStockMovementReadiness(key, lastCheck, null);
+  });
 }
 
 function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
   stockDailyDateKey = String(dateKey || jakartaDateKey(new Date()));
   const subscribedDateKey = stockDailyDateKey;
   stockDailyMovementsReadyDateKey = "";
+  stockDailyMovementsErrorDateKey = "";
+  stockDailyMovementsError = null;
   if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
   store.dailyStockMovements = [];
   renderIfPage("requests");
@@ -4847,13 +4908,30 @@ function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
       where("businessDate", "==", stockDailyDateKey), limit(3000));
     stockDailyUnsubscriber = subscribeMergedDocumentQueries([byCreatedAt, byBusinessDate], rows => {
       store.dailyStockMovements = sortNewest(rows);
-      if (profile?.role === "superadmin" && partnerManagementTodayDateKey === subscribedDateKey) {
+      if (profile?.role === "superadmin" && partnerManagementTodayDateKey === subscribedDateKey
+        && !partnerManagementTodayUnsubscriber) {
         store.partnerManagementTodayMovements = store.dailyStockMovements.slice();
         renderIfPage("partners");
       }
       renderIfPage("requests");
     }, false, () => {
       stockDailyMovementsReadyDateKey = subscribedDateKey;
+      stockDailyMovementsErrorDateKey = "";
+      stockDailyMovementsError = null;
+      if (profile?.role === "superadmin" && partnerManagementTodayDateKey === subscribedDateKey
+        && !partnerManagementTodayUnsubscriber) {
+        store.partnerManagementTodayMovements = store.dailyStockMovements.slice();
+        partnerManagementTodayMovementsReadyDateKey = subscribedDateKey;
+        partnerManagementTodayMovementsErrorDateKey = "";
+        partnerManagementTodayMovementsError = null;
+        settleStockMovementReadiness(subscribedDateKey, store.dailyStockMovements);
+      }
+      settleStockMovementReadiness(subscribedDateKey, store.dailyStockMovements);
+    }, error => {
+      stockDailyMovementsErrorDateKey = subscribedDateKey;
+      stockDailyMovementsError = error;
+      settleStockMovementReadiness(subscribedDateKey, null, error);
+      onDataError(error);
     });
     return;
   }
@@ -4870,11 +4948,18 @@ function subscribePartnerManagementTodayMovements(dateKey = jakartaDateKey(new D
   }
   const targetDateKey = String(dateKey || jakartaDateKey(new Date()));
   partnerManagementTodayDateKey = targetDateKey;
+  partnerManagementTodayMovementsReadyDateKey = "";
+  partnerManagementTodayMovementsErrorDateKey = "";
+  partnerManagementTodayMovementsError = null;
   store.partnerManagementTodayMovements = [];
   renderIfPage("partners");
   if (profile?.role !== "superadmin") return;
   if (stockDailyDateKey === targetDateKey) {
     store.partnerManagementTodayMovements = store.dailyStockMovements.slice();
+    if (stockDailyMovementsReadyDateKey === targetDateKey) {
+      partnerManagementTodayMovementsReadyDateKey = targetDateKey;
+      settleStockMovementReadiness(targetDateKey, store.partnerManagementTodayMovements);
+    }
     renderIfPage("partners");
     return;
   }
@@ -4890,6 +4975,16 @@ function subscribePartnerManagementTodayMovements(dateKey = jakartaDateKey(new D
     [movementsByCreatedAt, movementsByBusinessDate], rows => {
       store.partnerManagementTodayMovements = rows;
       renderIfPage("partners");
+    }, false, () => {
+      partnerManagementTodayMovementsReadyDateKey = targetDateKey;
+      partnerManagementTodayMovementsErrorDateKey = "";
+      partnerManagementTodayMovementsError = null;
+      settleStockMovementReadiness(targetDateKey, store.partnerManagementTodayMovements);
+    }, error => {
+      partnerManagementTodayMovementsErrorDateKey = targetDateKey;
+      partnerManagementTodayMovementsError = error;
+      settleStockMovementReadiness(targetDateKey, null, error);
+      onDataError(error);
     }
   );
 }
@@ -9061,7 +9156,10 @@ async function acceptStockRequest(requestId, button) {
     toast(result.adjustmentType
       ? `Koreksi diterima. Stok ${result.menuName} ${result.adjustmentType} ${integer(Math.abs(result.stockDelta))} unit.`
       : `Pengajuan diterima. ${integer(result.qty)} unit ${result.menuName} ditambahkan ke stok.`, "success");
-  } catch (error) { toast(stockFirestoreError("Penerimaan stok", error), "error"); }
+  } catch (error) {
+    console.error("Penerimaan stok gagal:", { code: error?.code || "", phase: error?.kalapStockPhase || "", message: error?.message || error });
+    toast(stockFirestoreError("Penerimaan stok", error), "error");
+  }
   finally { activeStockApprovalIds.delete(requestKey); setBusy(button, false); }
 }
 
@@ -9520,7 +9618,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.37", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.38", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
