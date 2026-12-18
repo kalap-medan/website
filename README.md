@@ -1,4 +1,4 @@
-# KALAP Management System v2.2.39
+# KALAP Management System v2.2.40
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -58,8 +58,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.39.
-- `service-worker.js`: cache shell v2.2.39 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.40.
+- `service-worker.js`: cache shell v2.2.40 agar file baru dimuat.
 - `firestore.rules` dan `firestore.indexes.json` dipertahankan tanpa perubahan.
 
 Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak perlu mengubah atau memublikasikan ulang Firestore Rules maupun indeks untuk revisi ini.
@@ -80,3 +80,11 @@ Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh 
 - Data pergerakan stok hari ini dipakai bersama oleh halaman Pengajuan Stok dan Manajemen Mitra pada akun Superadmin saat keduanya memakai tanggal yang sama, sehingga listener yang sama tidak dibuka dua kali.
 - Klik persetujuan ganda untuk pengajuan yang sama dicegah selama proses berjalan. Pesan kuota Firestore juga dibuat lebih jelas.
 - `firestore.rules` dan `firestore.indexes.json` tidak diubah.
+
+
+## Revisi v2.2.40 — Ringkasan dashboard harian SPV dan persentase sisa stok
+
+- Dashboard SPV menampilkan ringkasan penjualan, barang masuk, barang terjual, pengeluaran, transaksi terbaru, dan ringkasan sisa stok berdasarkan hari Jakarta saat ini. Filter tanggal hanya memengaruhi grafik penjualan.
+- Ringkasan stok SPV mengganti pengajuan stok menunggu menjadi sisa stok dan menampilkan persentase sisa terhadap jumlah stok masuk hari ini.
+- Dashboard Superadmin hanya mendapatkan tambahan persentase sisa stok di samping jumlah sisa; informasi lain dan perilaku filter tanggalnya tetap.
+- Dashboard Mitra tidak diubah.

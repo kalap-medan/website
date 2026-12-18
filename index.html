@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.39">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.40">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.39">
-  <title>KALAP Management System v2.2.39</title>
+  <meta name="application-version" content="2.2.40">
+  <title>KALAP Management System v2.2.40</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1309,7 +1309,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.39</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.40</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1494,7 +1494,7 @@ let financeUnsubscribers = [];
 let store = {
   menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [],
   dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [],
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [],
   transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [],
   dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null
 };
@@ -4238,7 +4238,7 @@ function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, 
 }
 function resetStore() {
   store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
   menusLoaded = false;
   partnersLoaded = false;
   usersLoaded = false;
@@ -4435,6 +4435,7 @@ function stopPageSubscriptions() {
   store.financeManualRevenue = [];
   store.dashboardManualRevenue = [];
   store.dashboardTodayManualRevenue = [];
+  store.dashboardTodayCashflows = [];
   manualCashBookLoading = false;
   manualCashBookError = "";
   manualCashBookEditingId = "";
@@ -5097,14 +5098,26 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
   if (needsDashboardCashflows) {
     dashboardUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
       store.dashboardCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
+        store.dashboardTodayCashflows = store.dashboardCashflows.filter(row => dayKeyFromTimestamp(row.createdAt) === dashboardDateKey);
+      }
       notifyDashboardDataChanged("cashflows");
     }, onDataError));
   } else {
     store.dashboardCashflows = [];
+    store.dashboardTodayCashflows = [];
   }
-  if (profile?.role === "superadmin") {
+  if (["superadmin", "spv"].includes(profile?.role)) {
     if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
       safeUnsubscribe(dashboardTodayUnsubscribers);
+      store.dashboardTodayTransactions = store.dashboardTransactions.filter(row => transactionBusinessDate(row) === dashboardDateKey);
+      store.dashboardTodayMovements = store.dashboardMovements.filter(row => movementBusinessDate(row) === dashboardDateKey);
+      store.dashboardTodayCashflows = profile?.role === "spv"
+        ? store.dashboardCashflows.filter(row => dayKeyFromTimestamp(row.createdAt) === dashboardDateKey)
+        : [];
+      if (profile?.role === "superadmin") {
+        store.dashboardTodayManualRevenue = store.dashboardManualRevenue.filter(row => String(row.dateKey || "") === dashboardDateKey);
+      }
     } else {
       subscribeDashboardToday(dashboardDateKey);
     }
@@ -5112,46 +5125,58 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
 }
 function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
   dashboardDateKey = String(dateKey || jakartaDateKey(new Date()));
-  if (profile?.role !== "superadmin") return;
+  if (!["superadmin", "spv"].includes(profile?.role)) return;
   if (dashboardDateKey >= dashboardFrom && dashboardDateKey <= dashboardTo) {
     safeUnsubscribe(dashboardTodayUnsubscribers);
     store.dashboardTodayTransactions = store.dashboardTransactions.filter(row => transactionBusinessDate(row) === dashboardDateKey);
     store.dashboardTodayMovements = store.dashboardMovements.filter(row => movementBusinessDate(row) === dashboardDateKey);
-    store.dashboardTodayManualRevenue = store.dashboardManualRevenue.filter(row => String(row.dateKey || "") === dashboardDateKey);
+    store.dashboardTodayCashflows = profile?.role === "spv"
+      ? store.dashboardCashflows.filter(row => dayKeyFromTimestamp(row.createdAt) === dashboardDateKey)
+      : [];
+    if (profile?.role === "superadmin") {
+      store.dashboardTodayManualRevenue = store.dashboardManualRevenue.filter(row => String(row.dateKey || "") === dashboardDateKey);
+    }
+    scheduleDashboardRender();
     return;
   }
   safeUnsubscribe(dashboardTodayUnsubscribers);
+  store.dashboardTodayTransactions = [];
+  store.dashboardTodayMovements = [];
+  store.dashboardTodayCashflows = [];
+  if (profile?.role === "superadmin") store.dashboardTodayManualRevenue = [];
   const start = dateFromKey(dashboardDateKey);
   const end = new Date(start.getTime() + 86400000);
   const startTs = Timestamp.fromDate(start), endTs = Timestamp.fromDate(end);
   const build = name => query(collection(db, name),
     where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
     orderBy("createdAt", "asc"), limit(10000));
-  let initialTodaySources = 2;
-  let initialTodayReady = false;
-  const notifyTodayChanged = () => {
-    if (!initialTodayReady) {
-      initialTodaySources -= 1;
-      if (initialTodaySources > 0) return;
-      initialTodayReady = true;
-    }
-    scheduleDashboardRender();
+  const initialSources = new Set(["transactions", "movements", ...(profile?.role === "spv" ? ["cashflows"] : [])]);
+  const notifyTodayChanged = source => {
+    initialSources.delete(source);
+    if (initialSources.size === 0) scheduleDashboardRender();
   };
   dashboardTodayUnsubscribers.push(onSnapshot(build("transactions"), snap => {
     store.dashboardTodayTransactions = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-    notifyTodayChanged();
+    notifyTodayChanged("transactions");
   }, onDataError));
-  dashboardTodayUnsubscribers.push(onSnapshot(query(collection(db, "manualRevenueEntries"),
-    where("dateKey", "==", dashboardDateKey), limit(5000)), snap => {
-      store.dashboardTodayManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-      scheduleDashboardRender();
+  if (profile?.role === "superadmin") {
+    dashboardTodayUnsubscribers.push(onSnapshot(query(collection(db, "manualRevenueEntries"),
+      where("dateKey", "==", dashboardDateKey), limit(5000)), snap => {
+        store.dashboardTodayManualRevenue = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+        scheduleDashboardRender();
+      }, onDataError));
+  } else {
+    dashboardTodayUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
+      store.dashboardTodayCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      notifyTodayChanged("cashflows");
     }, onDataError));
+  }
   const movementsByBusinessDate = query(collection(db, "stockMovements"),
     where("businessDate", "==", dashboardDateKey), limit(10000));
   dashboardTodayUnsubscribers.push(subscribeMergedDocumentQueries(
     [build("stockMovements"), movementsByBusinessDate], rows => {
       store.dashboardTodayMovements = rows;
-      notifyTodayChanged();
+      notifyTodayChanged("movements");
     }, true
   ));
 }
@@ -5696,6 +5721,12 @@ function getDateKeysInRange(fromKey, toKey) {
   return keys;
 }
 function getDashboardKeys() { return getDateKeysInRange(dashboardFrom, dashboardTo); }
+function remainingStockPercent(remaining, incoming) {
+  const received = Number(incoming || 0);
+  if (!Number.isFinite(received) || received <= 0) return 0;
+  const available = Math.max(0, Number(remaining || 0));
+  return Math.round((available / received) * 100);
+}
 function dailyApprovedStockSummary(dateKey, transactions, movements) {
   const dayTransactions = transactions.filter(row => row.status !== "cancelled" && transactionBusinessDate(row) === dateKey);
   // Movement edit/koreksi yang sudah digabung ke jumlah akhir batch tetap menjadi
@@ -5802,31 +5833,39 @@ function renderSuperadminDashboard() {
       ${statCard("Omzet hari ini", money(revenue), "↗", `${integer(txs.length)} transaksi POS · ${integer(todayManualRevenue.length)} input manual`)}
       ${statCard("Stok masuk hari ini", integer(dailyStock.incoming), "＋", "Total unit diterima dari pengajuan Mitra dan input manual")}
       ${statCard("Stok terjual hari ini", integer(dailyStock.sold), "▣", "Total unit terjual melalui transaksi POS")}
-      ${statCard("Sisa stok hari ini", integer(dailyStock.remaining), "▤", "Total unit tersedia setelah dikurangi penjualan")}
+      ${statCard("Sisa stok hari ini", `${integer(dailyStock.remaining)} (${remainingStockPercent(dailyStock.remaining, dailyStock.incoming)}%)`, "▤", "Persentase dihitung dari total stok masuk hari ini")}
     </section>
     <section class="panel">${panelHeader("Grafik penjualan", `Penjualan pada ${periodText} · realtime`, dashboardRangeControls())}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div><div class="chart-click-hint">Klik tanggal pada grafik untuk melihat rincian penjualan dan stok pada tanggal tersebut.</div></section>
     <section class="panel">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${periodText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Grafik menggabungkan pembagian hasil transaksi POS dan nilai keuntungan/transfer yang dicatat secara manual.</div></section>`;
 }
 function renderSpvDashboard() {
-  const txs = store.dashboardTransactions.filter(row => row.status !== "cancelled" && transactionBusinessDate(row) >= dashboardFrom && transactionBusinessDate(row) <= dashboardTo);
-  const moves = store.dashboardMovements.filter(item => !item.hiddenFromDaily && !item.voided
-    && item.supersededBySuperadminEdit !== true
-    && movementBusinessDate(item) >= dashboardFrom && movementBusinessDate(item) <= dashboardTo);
+  const today = jakartaDateKey(new Date());
+  const todayInDashboardRange = dashboardFrom <= today && today <= dashboardTo;
+  const sourceTransactions = todayInDashboardRange ? store.dashboardTransactions : store.dashboardTodayTransactions;
+  const sourceMovements = todayInDashboardRange ? store.dashboardMovements : store.dashboardTodayMovements;
+  const sourceCashflows = todayInDashboardRange ? store.dashboardCashflows : store.dashboardTodayCashflows;
+  const txs = sourceTransactions.filter(row => row.status !== "cancelled" && transactionBusinessDate(row) === today);
+  const moves = sourceMovements.filter(item => !item.hiddenFromDaily && !item.voided
+    && item.supersededBySuperadminEdit !== true && movementBelongsToBusinessDate(item, today));
+  const dailyStock = dailyApprovedStockSummary(today, txs, moves);
   const sold = txs.reduce((sum, tx) => sum + (tx.items || []).reduce((qty, item) => qty + Number(item.qty || 0), 0), 0);
-  const received = moves.filter(item=>item.type==="in").reduce((sum,item)=>sum+effectiveMovementQty(item),0);
-  const total = sumBy(txs,"total");
-  const expenses = store.dashboardCashflows.filter(row=>row.status!=="cancelled" && row.type==="expense").reduce((sum,row)=>sum+Number(row.amount||0),0);
-  const recent = sortNewest(txs).slice(0,6);
-  return `${pageHeading("Dashboard SPV", "Pantau aktivitas, stok, penjualan, dan arus kas berdasarkan rentang tanggal.", dashboardRangeControls())}
+  const received = dailyStock.incoming;
+  const remaining = dailyStock.remaining;
+  const remainingPercent = remainingStockPercent(remaining, received);
+  const total = sumBy(txs, "total");
+  const expenses = sourceCashflows.filter(row => row.status !== "cancelled" && row.type === "expense"
+    && dayKeyFromTimestamp(row.createdAt) === today).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const recent = sortNewest(txs).slice(0, 6);
+  return `${pageHeading("Dashboard SPV", "Ringkasan menampilkan aktivitas hari ini. Filter tanggal hanya mengubah grafik.", dashboardRangeControls())}
     <section class="stats-grid">
-      ${statCard("Total penjualan", money(total), "↗", `${integer(txs.length)} transaksi pada periode terpilih`)}
-      ${statCard("Barang masuk", integer(received), "＋", "Total unit stok diterima")}
-      ${statCard("Barang terjual", integer(sold), "▣", "Unit dari transaksi POS")}
-      ${statCard("Pengeluaran", money(expenses), "−", "Termasuk penjualan yang dibayar KALAP")}
+      ${statCard("Total penjualan hari ini", money(total), "↗", `${integer(txs.length)} transaksi POS hari ini`)}
+      ${statCard("Barang masuk hari ini", integer(received), "＋", "Total unit stok diterima hari ini")}
+      ${statCard("Barang terjual hari ini", integer(sold), "▣", "Unit dari transaksi POS hari ini")}
+      ${statCard("Pengeluaran hari ini", money(expenses), "−", "Termasuk penjualan yang dibayar KALAP hari ini")}
     </section>
     <section class="content-grid"><article class="panel">${panelHeader("Grafik penjualan", `${dashboardFrom} sampai ${dashboardTo}`, `<span class="status success">LIVE</span>`)}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div><div class="chart-click-hint">Klik tanggal pada grafik untuk melihat detail barang masuk, terjual, sisa stok, transaksi, dan pengeluaran.</div></article>
-      <article class="panel">${panelHeader("Ringkasan stok", "Pergerakan pada rentang tanggal terpilih")}<div class="summary-list"><div class="summary-row"><span>Barang masuk</span><strong>${integer(received)} unit</strong></div><div class="summary-row"><span>Barang terjual</span><strong>${integer(sold)} unit</strong></div><div class="summary-row"><span>Pengajuan stok menunggu</span><strong>${integer(pendingStockRequestCount())}</strong></div><div class="summary-divider"></div><button class="btn btn-light btn-wide" data-nav="pos">Buka kasir / POS →</button></div></article></section>
-    <section class="panel">${panelHeader("Transaksi terbaru", "Aktivitas POS pada rentang tanggal terpilih", `<button class="panel-action" data-nav="transactions">Lihat semua →</button>`)}${renderTransactionTable(recent,true)}</section>`;
+      <article class="panel">${panelHeader("Ringkasan stok", "Pergerakan stok hari ini")}<div class="summary-list"><div class="summary-row"><span>Barang masuk</span><strong>${integer(received)} unit</strong></div><div class="summary-row"><span>Barang terjual</span><strong>${integer(sold)} unit</strong></div><div class="summary-row"><span>Sisa stok</span><strong>${integer(remaining)} (${remainingPercent}%)</strong></div><div class="summary-divider"></div><button class="btn btn-light btn-wide" data-nav="pos">Buka kasir / POS →</button></div></article></section>
+    <section class="panel">${panelHeader("Transaksi terbaru", "Aktivitas POS hari ini", `<button class="panel-action" data-nav="transactions">Lihat semua →</button>`)}${renderTransactionTable(recent,true)}</section>`;
 }
 function destroyCharts() { chartInstances.forEach(chart => { try { chart.destroy(); } catch (_) {} }); chartInstances = []; }
 function mountDashboardCharts() {
@@ -9649,7 +9688,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.39", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.40", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -9707,23 +9746,26 @@ setInterval(() => {
     lastJakartaDay = currentDay;
     historyDate = currentDay;
     const currentMonth = currentDay.slice(0, 7);
-    if (profile?.role === "superadmin") {
+    if (["superadmin", "spv"].includes(profile?.role)) {
       dashboardDateKey = currentDay;
-      const rollingStart = dateFromKey(currentDay);
-      rollingStart.setUTCDate(rollingStart.getUTCDate() - 29);
-      const rollingFrom = jakartaDateKey(rollingStart);
-      // Keep the default Dashboard period aligned with the new business day.
-      // Its listener remains active even when the Dashboard page is not open.
-      dashboardFrom = rollingFrom;
-      dashboardTo = currentDay;
-      subscribeDashboardRange(rollingFrom, currentDay);
-      subscribePartnerManagementTodayMovements(currentDay);
-      // Laporan Keuangan mengikuti hari baru hanya bila rentangnya masih
-      // tepat satu hari berjalan; rentang historis pilihan pengguna dipertahankan.
-      if (financeFromDate === previousDay && financeToDate === previousDay) {
-        financeFromDate = currentDay;
-        financeToDate = currentDay;
-        subscribeFinanceRange(currentDay, currentDay);
+      if (profile.role === "superadmin") {
+        const rollingStart = dateFromKey(currentDay);
+        rollingStart.setUTCDate(rollingStart.getUTCDate() - 29);
+        const rollingFrom = jakartaDateKey(rollingStart);
+        // Keep the default Superadmin Dashboard period aligned with the new business day.
+        dashboardFrom = rollingFrom;
+        dashboardTo = currentDay;
+        subscribeDashboardRange(rollingFrom, currentDay);
+        subscribePartnerManagementTodayMovements(currentDay);
+        // Laporan Keuangan mengikuti hari baru hanya bila rentangnya masih tepat satu hari berjalan.
+        if (financeFromDate === previousDay && financeToDate === previousDay) {
+          financeFromDate = currentDay;
+          financeToDate = currentDay;
+          subscribeFinanceRange(currentDay, currentDay);
+        }
+      } else {
+        // SPV mempertahankan rentang grafik pilihan, tetapi ringkasan hariannya berganti ke hari baru.
+        subscribeDashboardToday(currentDay);
       }
     }
     stockDailyDateKey = currentDay;
