@@ -1,4 +1,26 @@
-# KALAP Management System v2.2.40
+# KALAP Management System v2.2.41
+
+## Revisi v2.2.41 — Penghapusan permanen akun Mitra
+
+- Ketika Superadmin menghapus Mitra, seluruh data Firestore yang terkait tetap dibersihkan melalui alur penghapusan yang ada: profil akses, data Mitra, menu aktif/nonaktif, arsip menu, pengajuan stok, kunci pengajuan, pergerakan stok, permintaan cetak stiker, penjualan Mitra, pembayaran, dan ringkasan closing.
+- Bagian transaksi yang hanya berisi item Mitra tersebut dihapus beserta cashflow transaksinya. Jika transaksi memuat item dari Mitra lain, hanya item milik Mitra yang dihapus; item dan total Mitra lain tetap dipertahankan.
+- Identitas login Firebase Authentication Mitra juga dihapus melalui Cloud Function dengan Admin SDK. Penghapusan ini membuat email dapat didaftarkan kembali setelah akun lama berhasil dihapus.
+- Penghapusan akun Mitra yatim dari halaman Akun Pengguna juga menghapus identitas Authentication tanpa menghapus data Mitra lain yang mungkin sudah ditautkan ke akun berbeda.
+- Akun lama yang sebelumnya sudah terhapus dari aplikasi tetapi identitas Authentication-nya masih tertinggal perlu dibersihkan satu kali secara manual di Firebase Console → Authentication → Users.
+- Tidak mengubah Firestore Rules, indeks, alur POS, stok, closing, keuangan, maupun tampilan halaman lain.
+
+### Deploy Cloud Function (wajib sebelum memakai penghapusan Mitra)
+
+Cloud Function diperlukan karena browser tidak boleh memakai Admin SDK untuk menghapus akun Authentication milik pengguna lain. Project sudah diarahkan ke `kalap-63628` melalui `.firebaserc`, dan fungsi ditempatkan di region Jakarta (`asia-southeast2`).
+
+1. Pasang Node.js 22 dan Firebase CLI (`npm install -g firebase-tools`).
+2. Buka terminal pada folder hasil ekstrak proyek KALAP.
+3. Jalankan `firebase login` menggunakan akun Google yang memiliki akses Owner pada project `kalap-63628`.
+4. Jalankan `npm install --prefix functions`.
+5. Jalankan `firebase deploy --only functions:deletePartnerAuthUsers`.
+6. Setelah deployment berhasil, unggah `index.html` dan `service-worker.js` yang baru ke tempat hosting web KALAP, lalu lakukan hard refresh (`Ctrl + Shift + R`).
+
+Deployment hanya mengirim Cloud Function `deletePartnerAuthUsers`; tidak memublikasikan ulang Firestore Rules atau indeks.
 
 ## Revisi v2.2.35 — Koreksi warna harga dan stok Mitra
 
@@ -58,11 +80,13 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.40.
-- `service-worker.js`: cache shell v2.2.40 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.41.
+- `service-worker.js`: cache shell v2.2.41 agar file baru dimuat.
+- `functions/index.js` dan `functions/package.json`: Cloud Function untuk menghapus akun login Mitra melalui Admin SDK.
+- `firebase.json` dan `.firebaserc`: konfigurasi deployment yang menunjuk ke project `kalap-63628`.
 - `firestore.rules` dan `firestore.indexes.json` dipertahankan tanpa perubahan.
 
-Ganti `index.html` dan `service-worker.js` di GitHub, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak perlu mengubah atau memublikasikan ulang Firestore Rules maupun indeks untuk revisi ini.
+Setelah Cloud Function berhasil di-deploy, ganti `index.html` dan `service-worker.js` di hosting web KALAP, lalu lakukan hard refresh (`Ctrl + Shift + R`). Tidak perlu memublikasikan ulang Firestore Rules maupun indeks untuk revisi ini.
 
 
 ## Revisi v2.2.36 — Closing historis dan filter grafik Keuangan

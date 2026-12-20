@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.40">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.41">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.40">
-  <title>KALAP Management System v2.2.40</title>
+  <meta name="application-version" content="2.2.41">
+  <title>KALAP Management System v2.2.41</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1309,7 +1309,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.40</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.41</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1336,6 +1336,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
   <div id="modal-root"></div>
   <script type="module">
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-functions.js";
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
   createUserWithEmailAndPassword, deleteUser, sendPasswordResetEmail,
@@ -1398,7 +1399,7 @@ function saveRememberMePreference(enabled) {
   }
 }
 
-let app, auth, db;
+let app, auth, db, functions, deletePartnerAuthUsersCallable;
 let authPersistenceReady = Promise.resolve();
 let currentUser = null;
 let profile = null;
@@ -4258,6 +4259,8 @@ async function startApp() {
   }
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
+  functions = getFunctions(app, "asia-southeast2");
+  deletePartnerAuthUsersCallable = httpsCallable(functions, "deletePartnerAuthUsers");
   const rememberEnabled = rememberMeEnabled();
   const rememberCheckbox = $("#login-remember");
   if (rememberCheckbox) rememberCheckbox.checked = rememberEnabled;
@@ -6285,7 +6288,7 @@ function renderAccountsPage() {
   return `${pageHeading("Akun pengguna", "Buat akun dan kelola akses staf. Kata sandi tidak pernah ditampilkan; perubahan sandi dicatat waktunya.", `<span class="status neutral">${integer(store.users.length)} akun</span>`)}
     <div class="content-grid"><section class="panel">${panelHeader("Buat akun baru", "Akun dibuat oleh Admin melalui Firebase Authentication")}<form id="create-user-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" maxlength="80" required placeholder="Nama pengguna"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi awal</label><input name="password" type="password" minlength="8" required placeholder="Minimal 8 karakter"><div class="helper-text">Gunakan minimal 8 karakter. Firebase Authentication tidak menerima sandi 4 karakter; batas minimum resminya 6 karakter.</div></div><div class="form-field"><label>Role akun</label><select name="role" required><option value="spv">SPV</option><option value="cashier">Kasir</option></select></div><div class="form-actions"><button class="btn btn-primary" type="submit">Buat akun</button></div></form></section>
     <section class="panel">${panelHeader("Hak akses tiap role", "Ringkasan pembagian kewenangan")}<div class="summary-list"><div class="summary-row"><span><strong>Admin</strong></span><span>Semua fitur & pengaturan</span></div><div class="summary-row"><span><strong>SPV</strong></span><span>Dashboard, POS, transaksi, stok</span></div><div class="summary-row"><span><strong>Kasir</strong></span><span>POS & riwayat transaksi</span></div><div class="summary-divider"></div><div class="helper-text">Akun Mitra dibuat melalui menu Manajemen Mitra agar akun login dan rekening tersimpan dalam satu proses.</div></div></section></div>
-    <section class="panel">${panelHeader("Akun terdaftar", `${integer(filteredUsers.length)} dari ${integer(store.users.length)} akun`)}<div class="table-toolbar"><input id="accounts-search" type="search" value="${escapeHtml(accountsSearchQuery)}" placeholder="Cari nama, email, atau role akun..." aria-label="Cari akun pengguna"></div><div class="table-wrap"><table><thead><tr><th>Nama / email</th><th>Role</th><th>Terakhir ubah sandi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="table-empty">${q ? "Tidak ada akun yang cocok dengan pencarian." : "Belum ada akun lain."}</td></tr>`}</tbody></table></div><div class="pagination-row"><span class="helper-text">${showing} · Halaman ${accountsCurrentPage} dari ${pages} · 7 akun per halaman</span><div class="page-buttons"><button type="button" data-account-page="prev" ${accountsCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-account-page="next" ${accountsCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div><div class="profile-security-note" style="margin-top:13px"><strong>Catatan keamanan:</strong> Password asli tidak dapat dibaca Admin. Gunakan reset sandi atau minta staf mengganti sandi melalui Profil Saya. Penghapusan akun menghapus profil akses Firestore sehingga akun tidak dapat masuk ke aplikasi. Untuk akun Mitra, data operasional dan baris transaksi yang terkait Mitra ikut dihapus, sedangkan item Mitra lain pada transaksi campuran tetap dipertahankan. Identitas Firebase Authentication terpisah hanya dapat dihapus melalui Admin SDK/server.</div></section>`;
+    <section class="panel">${panelHeader("Akun terdaftar", `${integer(filteredUsers.length)} dari ${integer(store.users.length)} akun`)}<div class="table-toolbar"><input id="accounts-search" type="search" value="${escapeHtml(accountsSearchQuery)}" placeholder="Cari nama, email, atau role akun..." aria-label="Cari akun pengguna"></div><div class="table-wrap"><table><thead><tr><th>Nama / email</th><th>Role</th><th>Terakhir ubah sandi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="table-empty">${q ? "Tidak ada akun yang cocok dengan pencarian." : "Belum ada akun lain."}</td></tr>`}</tbody></table></div><div class="pagination-row"><span class="helper-text">${showing} · Halaman ${accountsCurrentPage} dari ${pages} · 7 akun per halaman</span><div class="page-buttons"><button type="button" data-account-page="prev" ${accountsCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-account-page="next" ${accountsCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div><div class="profile-security-note" style="margin-top:13px"><strong>Catatan keamanan:</strong> Password asli tidak dapat dibaca Admin. Gunakan reset sandi atau minta staf mengganti sandi melalui Profil Saya. Penghapusan akun Mitra menghapus profil akses, identitas login Firebase Authentication, data operasional, menu, serta bagian transaksi yang terkait; item Mitra lain pada transaksi campuran tetap dipertahankan.</div></section>`;
 }
 
 function renderProfilePage() {
@@ -8022,6 +8025,18 @@ async function queryPartnerDocs(collectionName, partnerId) {
   return getDocs(query(collection(db, collectionName), where("partnerId", "==", partnerId)));
 }
 
+async function deletePartnerAuthenticationUsers(partnerId, extraUserIds = [], includePartnerLinkedUsers = true) {
+  if (typeof deletePartnerAuthUsersCallable !== "function") {
+    throw new Error("Layanan penghapusan akun login belum siap. Deploy Cloud Function deletePartnerAuthUsers terlebih dahulu.");
+  }
+  const result = await deletePartnerAuthUsersCallable({
+    partnerId: String(partnerId || "").trim(),
+    extraUserIds: [...new Set(extraUserIds.map(id => String(id || "").trim()).filter(Boolean))],
+    includePartnerLinkedUsers: Boolean(includePartnerLinkedUsers)
+  });
+  return Number(result?.data?.deletedAuthUsers || 0);
+}
+
 async function queryPartnerRelatedDocs(collectionName, partnerId, partnerName) {
   const reads = [getDocs(query(collection(db, collectionName), where("partnerId", "==", partnerId)))];
   if (partnerName) reads.push(getDocs(query(collection(db, collectionName), where("partnerName", "==", partnerName))));
@@ -8117,6 +8132,11 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     if (belongsToPartner) userDocs.set(userRef.path, userSnap);
   }
 
+  // Firebase Authentication terpisah dari dokumen users/{uid}. Penghapusan akun
+  // login dilakukan setelah seluruh data operasional selesai dibersihkan, tetapi
+  // sebelum profil akses dan dokumen induk Mitra dihapus.
+  let deletedAuthUserCount = 0;
+
   const menuIds = new Set([
     ...menusSnap.docs.map(item => item.id),
     ...menuArchivesSnap.docs.map(item => item.id)
@@ -8157,8 +8177,49 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
 
   const deleteRefs = new Map();
   const updateOps = new Map();
+  const closingAdjustments = new Map();
   const addDelete = ref => { if (ref) deleteRefs.set(ref.path, ref); };
-  const addUpdate = (ref, data) => { if (ref) updateOps.set(ref.path, { ref, data }); };
+  const addUpdate = (ref, data) => {
+    if (!ref) return;
+    const existing = updateOps.get(ref.path);
+    updateOps.set(ref.path, { ref, data: { ...(existing?.data || {}), ...data } });
+  };
+  const getClosingAdjustment = dateKey => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ""))) return null;
+    if (!closingAdjustments.has(dateKey)) closingAdjustments.set(dateKey, {
+      salesRemoved: 0, transactionCountRemoved: 0, soldQtyRemoved: 0, receivedQtyRemoved: 0,
+      partnerSummaryCount: 0, partnerSummaryRemaining: 0,
+      paymentBreakdownRemoved: { cash: 0, qris: 0, transfer: 0, kalap_operational: 0 },
+      operationalItemsRemoved: new Map()
+    });
+    return closingAdjustments.get(dateKey);
+  };
+
+  // Ringkasan per Mitra berada di subkoleksi dailyClosings/{tanggal}/partnerSummaries.
+  // Data agregat di dokumen closing induk juga perlu disesuaikan agar tidak menyisakan
+  // saldo menu, jumlah transaksi, atau omzet Mitra yang sudah dihapus.
+  summariesSnap.docs.forEach(item => {
+    const summary = item.data();
+    const dateKey = String(summary.dateKey || item.ref.parent?.parent?.id || "");
+    const adjustment = getClosingAdjustment(dateKey);
+    if (!adjustment) return;
+    adjustment.partnerSummaryCount += 1;
+    const remaining = Number(summary.totalRemaining || 0);
+    if (Number.isFinite(remaining) && remaining > 0) adjustment.partnerSummaryRemaining += remaining;
+  });
+
+  for (const movementSnap of movementDocs.values()) {
+    const movement = movementSnap.data();
+    const dateKey = movementBusinessDate(movement);
+    if (!dateKey || !movementBelongsToBusinessDate(movement, dateKey)) continue;
+    const adjustment = getClosingAdjustment(dateKey);
+    if (!adjustment) continue;
+    const qty = Number(movement.qty || 0);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    if (movement.type === "sale") adjustment.soldQtyRemoved += qty;
+    else if (movement.type === "sale_cancel") adjustment.soldQtyRemoved -= qty;
+    else if (movement.type === "in") adjustment.receivedQtyRemoved += qty;
+  }
 
   // Remove partner-owned operational records, including legacy records that only
   // retain a menuId instead of partnerId.
@@ -8182,6 +8243,39 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     const remainingItems = saleItems.filter(item => !isPartnerLine(item));
     const removedItems = saleItems.filter(isPartnerLine);
     const cashflowRefs = [];
+
+    // Closing harian menyimpan agregat transaksi. Kurangi hanya subtotal Mitra
+    // yang dihapus, dan hanya untuk transaksi yang masih berstatus selesai.
+    if (sale.status !== "cancelled") {
+      const adjustment = getClosingAdjustment(transactionBusinessDate(sale));
+      if (adjustment) {
+        const removedSubtotal = Math.max(0, Number(sale.total || 0) - (remainingItems.length
+          ? remainingItems.reduce((sum, item) => {
+              const storedSubtotal = Number(item?.subtotal);
+              const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
+              const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
+                ? storedSubtotal : fallbackSubtotal;
+              return sum + (Number.isSafeInteger(subtotal) && subtotal >= 0 ? subtotal : 0);
+            }, 0)
+          : 0));
+        adjustment.salesRemoved += removedSubtotal;
+        if (!remainingItems.length) adjustment.transactionCountRemoved += 1;
+        const paymentMethod = String(sale.paymentMethod || "cash").toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(adjustment.paymentBreakdownRemoved, paymentMethod)) {
+          adjustment.paymentBreakdownRemoved[paymentMethod] += removedSubtotal;
+        }
+        if (paymentMethod === "kalap_operational") {
+          removedItems.forEach(item => {
+            const key = String(item?.menuId || item?.name || "");
+            if (!key) return;
+            const current = adjustment.operationalItemsRemoved.get(key) || { qty: 0, amount: 0 };
+            current.qty += Number(item?.qty || 0);
+            current.amount += Number(item?.subtotal || (Number(item?.price || 0) * Number(item?.qty || 0)));
+            adjustment.operationalItemsRemoved.set(key, current);
+          });
+        }
+      }
+    }
 
     if (sale.cashflowId) {
       const cashflowRef = doc(db, "cashflows", String(sale.cashflowId));
@@ -8239,6 +8333,61 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     }
   }
 
+  // Bersihkan referensi menu dan hitung ulang agregat tanggal closing yang terdampak.
+  // Header closing tetap dipertahankan karena dapat memuat data Mitra lain.
+  const closingDates = [...closingAdjustments.keys()];
+  for (let offset = 0; offset < closingDates.length; offset += 20) {
+    const dateKeys = closingDates.slice(offset, offset + 20);
+    const closingSnaps = await Promise.all(dateKeys.map(dateKey => getDoc(doc(db, "dailyClosings", dateKey))));
+    closingSnaps.forEach((closingSnap, index) => {
+      if (!closingSnap.exists()) return;
+      const dateKey = dateKeys[index];
+      const closing = closingSnap.data();
+      const adjustment = closingAdjustments.get(dateKey);
+      const patch = {};
+      if (Number.isFinite(Number(closing.salesTotal))) patch.salesTotal = Math.max(0, Number(closing.salesTotal) - adjustment.salesRemoved);
+      if (Number.isFinite(Number(closing.transactionCount))) patch.transactionCount = Math.max(0, Number(closing.transactionCount) - adjustment.transactionCountRemoved);
+      if (Number.isFinite(Number(closing.soldQty))) patch.soldQty = Math.max(0, Number(closing.soldQty) - adjustment.soldQtyRemoved);
+      if (Number.isFinite(Number(closing.receivedQty))) patch.receivedQty = Math.max(0, Number(closing.receivedQty) - adjustment.receivedQtyRemoved);
+      if (Number.isFinite(Number(closing.totalRemaining))) {
+        let removedRemaining = adjustment.partnerSummaryCount > 0 ? adjustment.partnerSummaryRemaining : 0;
+        if (adjustment.partnerSummaryCount === 0 && Array.isArray(closing.stockBeforeClosing)) {
+          removedRemaining = closing.stockBeforeClosing.reduce((sum, item) =>
+            sum + (menuIds.has(String(item?.menuId || "")) ? Math.max(0, Number(item?.stock || 0)) : 0), 0);
+        }
+        patch.totalRemaining = Math.max(0, Number(closing.totalRemaining) - removedRemaining);
+      }
+      if (Number.isFinite(Number(closing.partnerCount)) && adjustment.partnerSummaryCount > 0) {
+        patch.partnerCount = Math.max(0, Number(closing.partnerCount) - adjustment.partnerSummaryCount);
+      }
+      if (closing.paymentBreakdown && typeof closing.paymentBreakdown === "object") {
+        const nextBreakdown = { ...closing.paymentBreakdown };
+        Object.entries(adjustment.paymentBreakdownRemoved).forEach(([method, amount]) => {
+          if (Object.prototype.hasOwnProperty.call(nextBreakdown, method)) {
+            nextBreakdown[method] = Math.max(0, Number(nextBreakdown[method] || 0) - amount);
+          }
+        });
+        patch.paymentBreakdown = nextBreakdown;
+      }
+      if (Array.isArray(closing.stockBeforeClosing)) {
+        patch.stockBeforeClosing = closing.stockBeforeClosing.filter(item => !menuIds.has(String(item?.menuId || "")));
+      }
+      if (Array.isArray(closing.operationalItems) && adjustment.operationalItemsRemoved.size) {
+        patch.operationalItems = closing.operationalItems.map(item => {
+          const key = String(item?.menuId || item?.name || "");
+          const removed = adjustment.operationalItemsRemoved.get(key);
+          if (!removed) return item;
+          return {
+            ...item,
+            qty: Math.max(0, Number(item.qty || 0) - removed.qty),
+            amount: Math.max(0, Number(item.amount || 0) - removed.amount)
+          };
+        }).filter(item => Number(item.qty || 0) > 0 || Number(item.amount || 0) > 0);
+      }
+      if (Object.keys(patch).length) addUpdate(closingSnap.ref, { ...patch, updatedAt: serverTimestamp() });
+    });
+  }
+
   // Revoke application access first. If a later batch fails, the inactive profile
   // and partner record remain visible so Superadmin can safely retry the cleanup.
   const disableOps = [];
@@ -8267,8 +8416,14 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     await batch.commit();
   }
 
+  // Hapus identitas login setelah data operasional berhasil dibersihkan. Profil
+  // users/{uid} dan dokumen Mitra masih tersedia untuk validasi server dan retry.
+  deletedAuthUserCount = await deletePartnerAuthenticationUsers(
+    normalizedPartnerId, [...additionalUserIds, ...[...userDocs.values()].map(item => item.id)]
+  );
+
   // Delete access profiles and partner master/archive documents last, after every
-  // dependent Firestore record has been removed successfully.
+  // dependent Firestore record and Firebase Authentication identity is removed.
   const finalRefs = [
     ...[...userDocs.values()].map(item => item.ref),
     doc(db, "partnerArchives", normalizedPartnerId),
@@ -8293,7 +8448,8 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     menuCount: menusSnap.size + menuArchivesSnap.size,
     requestCount: requestDocs.size,
     transactionCount: transactionIds.size,
-    deletedUserCount: userDocs.size
+    deletedUserCount: userDocs.size,
+    deletedAuthUserCount
   };
 }
 
@@ -8355,18 +8511,18 @@ async function deleteManagedPartner(partnerId, button) {
   const menuCount = store.menus.filter(item => item.partnerId === partnerId).length;
   const requestCount = store.stockRequests.filter(item => item.partnerId === partnerId).length;
   if (!await kalapConfirm(
-    `Hapus mitra ${partner.name} secara permanen? ${menuCount} menu, ${requestCount} pengajuan, profil akun login, data stok, stiker, penjualan, pembayaran, dan ringkasan closing yang terkait akan dihapus dari Firestore. Jika transaksi juga berisi menu mitra lain, data menu mitra lain tetap dipertahankan. Penghapusan ini tidak dapat dibatalkan.`,
+    `Hapus mitra ${partner.name} secara permanen? ${menuCount} menu, ${requestCount} pengajuan, profil akun, identitas login Firebase Authentication, data stok, stiker, penjualan, pembayaran, dan ringkasan closing yang terkait akan dihapus. Jika transaksi juga berisi menu mitra lain, data menu mitra lain tetap dipertahankan. Penghapusan ini tidak dapat dibatalkan.`,
     { title: "Hapus mitra permanen", confirmText: "Hapus permanen", danger: true }
   )) return;
 
   setBusy(button, true, "Menghapus...");
   try {
-    await deletePartnerRecordsPermanently(partnerId, [], partner.name);
+    const deletionResult = await deletePartnerRecordsPermanently(partnerId, [], partner.name);
     partnerListCurrentPage = 1;
-    toast(`Mitra ${partner.name}, profil aksesnya, dan seluruh data Firestore yang terkait berhasil dihapus.`, "success");
+    toast(`Mitra ${partner.name}, ${deletionResult.deletedAuthUserCount} akun login, profil akses, dan seluruh data Firestore yang terkait berhasil dihapus.`, "success");
     renderIfPage("partners", "accounts");
   } catch (error) {
-    toast(`Penghapusan mitra belum selesai: ${friendlyError(error)}. Akun sudah dinonaktifkan bila proses pembersihan sempat dimulai; tekan Hapus permanen lagi untuk melanjutkan.`, "error");
+    toast(`Penghapusan mitra belum selesai: ${friendlyError(error)}. Identitas login mungkin sudah dihapus; tekan Hapus permanen lagi untuk melanjutkan pembersihan data.`, "error");
   } finally {
     setBusy(button, false);
   }
@@ -8436,19 +8592,27 @@ async function deleteManagedUser(userId,button) {
   const warning = partnerIdToDelete
     ? `Hapus akun Mitra ${user.displayName||user.email} secara permanen dari KALAP? Profil akses, data mitra, semua menu, stok, pengajuan, stiker, penjualan, pembayaran, ringkasan closing, serta bagian transaksi yang terkait dengan mitra ini akan dihapus dari Firestore. Data menu mitra lain di dalam transaksi yang sama tetap dipertahankan.`
     : `Hapus akun ${user.displayName||user.email} beserta profil aksesnya dari KALAP?`;
-  if(!await kalapConfirm(warning + "\n\nIdentitas login Firebase Authentication terpisah tidak dapat dihapus langsung dari browser; tanpa Admin SDK/server akun tersebut tidak dapat masuk ke KALAP setelah profil akses Firestore dihapus.", {title:"Hapus akun secara permanen", confirmText:"Hapus akun", danger:true})) return;
+  if(!await kalapConfirm(warning + "\n\nUntuk akun Mitra, identitas login Firebase Authentication juga akan dihapus melalui layanan server KALAP. Akun yang dihapus tidak dapat digunakan untuk masuk kembali.", {title:"Hapus akun secara permanen", confirmText:"Hapus akun", danger:true})) return;
   setBusy(button,true,"Menghapus...");
   try{
     if (partnerIdToDelete) {
       await deletePartnerRecordsPermanently(partnerIdToDelete, [userId], user.partnerName || user.displayName || "");
       toast("Profil akses Mitra dan seluruh data Firestore yang terkait berhasil dihapus.","success");
     } else {
+      let deletedAuthUserCount = 0;
+      if (user.role === "partner") {
+        // Akun Mitra yatim atau yang sudah tidak tertaut ke data mitra tetap
+        // dihapus dari Authentication, tanpa menyentuh Mitra lain yang tertaut.
+        deletedAuthUserCount = await deletePartnerAuthenticationUsers(user.partnerId || "", [userId], false);
+      }
       await deleteDoc(doc(db,"users",userId));
       store.users = store.users.filter(item => item.id !== userId);
       if (usersLoaded) await updateDailyCacheRows("users", store.users);
-      toast("Profil akses akun berhasil dihapus dari Firestore.","success");
+      toast(user.role === "partner"
+        ? `Profil akses dan ${deletedAuthUserCount} akun login Mitra berhasil dihapus.`
+        : "Profil akses akun berhasil dihapus dari Firestore.","success");
     }
-  } catch(error){toast(`Penghapusan akun belum selesai: ${friendlyError(error)}. Akun sudah dinonaktifkan bila proses pembersihan sempat dimulai; coba hapus kembali untuk melanjutkan.`,"error");}
+  } catch(error){toast(`Penghapusan akun belum selesai: ${friendlyError(error)}. Identitas login mungkin sudah dihapus; coba hapus kembali untuk melanjutkan pembersihan data.`,"error");}
   finally{setBusy(button,false);}
 }
 
@@ -9688,7 +9852,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.40", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.41", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
