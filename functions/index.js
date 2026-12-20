@@ -93,21 +93,30 @@ exports.deletePartnerAuthUsers = onCall(
 
     let deletedAuthUsers = 0;
     let alreadyMissingAuthUsers = 0;
-    for (const uid of targetUids) {
-      try {
-        await auth.deleteUser(uid);
-        deletedAuthUsers += 1;
-      } catch (error) {
-        if (error?.code === "auth/user-not-found") {
-          alreadyMissingAuthUsers += 1;
-          continue;
+    const targetUidList = [...targetUids];
+    // Delete a small group concurrently: avoid serial network round-trips while
+    // keeping load bounded and allowing a failed batch to be retried safely.
+    for (let offset = 0; offset < targetUidList.length; offset += 10) {
+      const uidBatch = targetUidList.slice(offset, offset + 10);
+      const results = await Promise.all(uidBatch.map(async (uid) => {
+        try {
+          await auth.deleteUser(uid);
+          return { uid, status: "deleted" };
+        } catch (error) {
+          if (error?.code === "auth/user-not-found") return { uid, status: "missing" };
+          console.error("Gagal menghapus identitas Firebase Authentication Mitra.", {
+            actorUid,
+            partnerId,
+            targetUid: uid,
+            code: error?.code || "unknown"
+          });
+          return { uid, status: "failed", code: error?.code || "unknown" };
         }
-        console.error("Gagal menghapus identitas Firebase Authentication Mitra.", {
-          actorUid,
-          partnerId,
-          targetUid: uid,
-          code: error?.code || "unknown"
-        });
+      }));
+
+      deletedAuthUsers += results.filter(result => result.status === "deleted").length;
+      alreadyMissingAuthUsers += results.filter(result => result.status === "missing").length;
+      if (results.some(result => result.status === "failed")) {
         throw new HttpsError(
           "internal",
           "Identitas login Mitra belum berhasil dihapus. Data Firestore belum dilanjutkan untuk dihapus; silakan ulangi tindakan."
