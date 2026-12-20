@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.42">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.43">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.42">
-  <title>KALAP Management System v2.2.42</title>
+  <meta name="application-version" content="2.2.43">
+  <title>KALAP Management System v2.2.43</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1258,7 +1258,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
 .partner-stock-negative, .stock-amount-negative { color:var(--kalap-red) !important; font-weight:800; }
 
 
-/* KALAP v2.2.42 — visible loading states for login and permanent partner deletion */
+/* KALAP v2.2.43 — remove Collection Group index dependency from partner deletion */
 .operation-loading {
   position:fixed; inset:0; z-index:120; display:grid; place-items:center;
   padding:22px; background:rgba(34,20,19,.48); backdrop-filter:blur(4px);
@@ -1343,7 +1343,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.42</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.43</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1379,7 +1379,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, collectionGroup, doc, getDoc, getDocFromCache, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, query, where,
+  collection, doc, getDoc, getDocFromCache, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, query, where,
   orderBy, limit, Timestamp, addDoc, setDoc, updateDoc, deleteDoc, runTransaction, writeBatch, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
@@ -8113,17 +8113,42 @@ async function queryPartnerRelatedDocs(collectionName, partnerId, partnerName) {
 }
 
 async function queryPartnerSummaryDocs(partnerId, partnerName) {
-  const reads = [getDocs(query(collectionGroup(db, "partnerSummaries"), where("partnerId", "==", partnerId)))];
-  if (partnerName) reads.push(getDocs(query(collectionGroup(db, "partnerSummaries"), where("partnerName", "==", partnerName))));
-  const snapshots = await Promise.all(reads);
+  // Ringkasan closing menggunakan ID dokumen yang sama dengan partnerId.
+  // Ambil dokumen target secara langsung agar tidak membutuhkan indeks partnerId.
+  // Pencarian nama hanya untuk data legacy dan dilakukan per subkoleksi tanggal,
+  // bukan collectionGroup, sehingga tidak membutuhkan COLLECTION_GROUP_ASC.
+  const closingsSnap = await getDocs(collection(db, "dailyClosings"));
+  const closingDocs = closingsSnap.docs;
   const unique = new Map();
-  snapshots.forEach(snapshot => snapshot.docs.forEach(item => {
-    const data = item.data();
-    const exactPartnerMatch = String(data.partnerId || "") === partnerId;
-    const legacyNameMatch = !String(data.partnerId || "").trim()
-      && String(data.partnerName || "").trim() === partnerName;
-    if (exactPartnerMatch || legacyNameMatch) unique.set(item.ref.path, item);
-  }));
+  const dateBatchSize = 12;
+
+  for (let offset = 0; offset < closingDocs.length; offset += dateBatchSize) {
+    const closingBatch = closingDocs.slice(offset, offset + dateBatchSize);
+    const dateResults = await Promise.all(closingBatch.map(async closingSnap => {
+      const summariesRef = collection(db, "dailyClosings", closingSnap.id, "partnerSummaries");
+      const reads = [getDoc(doc(summariesRef, partnerId))];
+      if (partnerName) {
+        reads.push(getDocs(query(summariesRef, where("partnerName", "==", partnerName))));
+      }
+      return Promise.all(reads);
+    }));
+
+    dateResults.forEach(([partnerSummarySnap, legacyNameSnap]) => {
+      if (partnerSummarySnap?.exists()) {
+        const data = partnerSummarySnap.data();
+        if (String(data.partnerId || "").trim() === partnerId) {
+          unique.set(partnerSummarySnap.ref.path, partnerSummarySnap);
+        }
+      }
+      legacyNameSnap?.docs.forEach(item => {
+        const data = item.data();
+        const legacyNameMatch = !String(data.partnerId || "").trim()
+          && String(data.partnerName || "").trim() === partnerName;
+        if (legacyNameMatch) unique.set(item.ref.path, item);
+      });
+    });
+  }
+
   return { docs: [...unique.values()], size: unique.size };
 }
 
@@ -9929,7 +9954,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.42", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.43", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
