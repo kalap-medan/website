@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.2.41">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.2.42">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.2.41">
-  <title>KALAP Management System v2.2.41</title>
+  <meta name="application-version" content="2.2.42">
+  <title>KALAP Management System v2.2.42</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1256,12 +1256,46 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
 /* Hijau lebih cerah seperti stabilo untuk angka/unit penambahan stok. */
 .partner-stock-positive, .stock-amount-positive { color:#00A83B !important; font-weight:800; }
 .partner-stock-negative, .stock-amount-negative { color:var(--kalap-red) !important; font-weight:800; }
+
+
+/* KALAP v2.2.42 — visible loading states for login and permanent partner deletion */
+.operation-loading {
+  position:fixed; inset:0; z-index:120; display:grid; place-items:center;
+  padding:22px; background:rgba(34,20,19,.48); backdrop-filter:blur(4px);
+}
+.operation-loading-card {
+  width:min(100%,360px); padding:28px 25px 25px; border-radius:18px;
+  background:#fffaf5; box-shadow:0 22px 70px rgba(30,10,10,.24);
+  display:grid; justify-items:center; text-align:center;
+}
+.operation-loading-spinner {
+  width:48px; height:48px; border:4px solid #f5d9d5; border-top-color:#d71920;
+  border-radius:50%; animation:kalap-loading-spin .78s linear infinite;
+}
+.operation-loading-title {
+  margin:18px 0 6px; color:#332522; font:800 16px/1.35 'Plus Jakarta Sans',sans-serif;
+}
+.operation-loading-description {
+  margin:0; max-width:290px; color:#81716d; font-size:11px; line-height:1.7;
+}
+@keyframes kalap-loading-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) {
+  .operation-loading-spinner { animation-duration:1.8s; }
+}
+
 </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 </head>
 <body>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <div id="operation-loading" class="operation-loading hidden" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true">
+    <div class="operation-loading-card">
+      <div class="operation-loading-spinner" aria-hidden="true"></div>
+      <h2 id="operation-loading-title" class="operation-loading-title">Menyiapkan KALAP</h2>
+      <p id="operation-loading-description" class="operation-loading-description">Menghubungkan layanan dan memeriksa akses akun.</p>
+    </div>
+  </div>
 
   <main id="login-screen" class="login-screen">
     <section class="login-brand-panel">
@@ -1309,7 +1343,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.2.41</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.2.42</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1401,6 +1435,7 @@ function saveRememberMePreference(enabled) {
 
 let app, auth, db, functions, deletePartnerAuthUsersCallable;
 let authPersistenceReady = Promise.resolve();
+let authPersistenceMode = null;
 let currentUser = null;
 let profile = null;
 let activePage = "dashboard";
@@ -1961,6 +1996,16 @@ function setBusy(button, state, label = "Memproses...") {
     button.disabled = false;
     if (button.dataset.originalText) button.innerHTML = button.dataset.originalText;
   }
+}
+function setOperationLoading(visible, title = "Sedang memproses", description = "Mohon jangan tutup halaman ini.") {
+  const overlay = $("#operation-loading");
+  if (!overlay) return;
+  const titleNode = $("#operation-loading-title");
+  const descriptionNode = $("#operation-loading-description");
+  if (titleNode && title) titleNode.textContent = title;
+  if (descriptionNode && description) descriptionNode.textContent = description;
+  overlay.classList.toggle("hidden", !visible);
+  overlay.setAttribute("aria-hidden", String(!visible));
 }
 function requireRole(...roles) {
   if (!profile || !roles.includes(profile.role)) {
@@ -4255,8 +4300,10 @@ async function startApp() {
   if (!isFirebaseConfigured) {
     $("#firebase-setup-note")?.classList.remove("hidden");
     $("#login-submit").disabled = true;
+    setOperationLoading(false);
     return;
   }
+  setOperationLoading(true, "Menyiapkan KALAP", "Menghubungkan layanan dan memeriksa sesi akun.");
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
   functions = getFunctions(app, "asia-southeast2");
@@ -4267,8 +4314,9 @@ async function startApp() {
   // Legacy sessions from before this option default to tab/session persistence.
   // A user can opt into persistent login explicitly by checking Ingat Saya.
   try {
-    authPersistenceReady = setPersistence(auth, rememberEnabled ? browserLocalPersistence : browserSessionPersistence);
-    await authPersistenceReady;
+    // Start Auth persistence and Firestore initialization together; neither depends on the other.
+    authPersistenceReady = setPersistence(auth, rememberEnabled ? browserLocalPersistence : browserSessionPersistence)
+      .then(() => { authPersistenceMode = rememberEnabled; });
   } catch (persistenceError) {
     console.warn("Firebase Auth persistence could not be configured:", persistenceError);
   }
@@ -4279,6 +4327,11 @@ async function startApp() {
   } catch (cacheError) {
     console.warn("Persistent Firestore cache unavailable; using default cache.", cacheError);
     db = getFirestore(app);
+  }
+  try {
+    await authPersistenceReady;
+  } catch (persistenceError) {
+    console.warn("Firebase Auth persistence could not be configured:", persistenceError);
   }
 
   const applyProfile = userData => {
@@ -4308,6 +4361,7 @@ async function startApp() {
     showShell();
     startSubscriptions();
     renderPage();
+    setOperationLoading(false);
   };
 
   onAuthStateChanged(auth, async user => {
@@ -4336,10 +4390,12 @@ async function startApp() {
       resetStore();
       cart.clear();
       showLogin();
+      setOperationLoading(false);
       return;
     }
     currentUser = user;
     resetStore();
+    setOperationLoading(true, "Memverifikasi akun", "Memastikan akun aktif dan menyiapkan dashboard sesuai hak akses.");
     const profileRef = doc(db, "users", user.uid);
     try {
       // Try the local cache first: repeat logins can open the workspace immediately.
@@ -4365,6 +4421,7 @@ async function startApp() {
       applyProfile(snap.data());
     } catch (error) {
       toast(friendlyError(error), "error");
+      setOperationLoading(false);
       await signOut(auth);
     }
   });
@@ -8034,7 +8091,10 @@ async function deletePartnerAuthenticationUsers(partnerId, extraUserIds = [], in
     extraUserIds: [...new Set(extraUserIds.map(id => String(id || "").trim()).filter(Boolean))],
     includePartnerLinkedUsers: Boolean(includePartnerLinkedUsers)
   });
-  return Number(result?.data?.deletedAuthUsers || 0);
+  return {
+    deletedAuthUsers: Number(result?.data?.deletedAuthUsers || 0),
+    alreadyMissingAuthUsers: Number(result?.data?.alreadyMissingAuthUsers || 0)
+  };
 }
 
 async function queryPartnerRelatedDocs(collectionName, partnerId, partnerName) {
@@ -8120,22 +8180,24 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     .filter(item => item.data().role === "partner" && String(item.data().partnerId || "") === normalizedPartnerId)
     .map(item => [item.ref.path, item]));
   const additionalUserIds = [...new Set([...extraUserIds, linkedUserUid].filter(Boolean))];
-  for (const userId of additionalUserIds) {
+  const additionalUsersToRead = additionalUserIds.filter(userId => !userDocs.has(doc(db, "users", String(userId)).path));
+  const additionalUserSnaps = await Promise.all(additionalUsersToRead.map(userId => getDoc(doc(db, "users", String(userId)))));
+  additionalUserSnaps.forEach((userSnap, index) => {
+    if (!userSnap.exists()) return;
+    const userId = additionalUsersToRead[index];
     const userRef = doc(db, "users", String(userId));
-    if (userDocs.has(userRef.path)) continue;
-    const userSnap = await getDoc(userRef);
-    if (!userSnap.exists()) continue;
     const userData = userSnap.data();
     const belongsToPartner = userData.role === "partner"
       && (String(userData.partnerId || "") === normalizedPartnerId
         || (!userData.partnerId && String(userId) === linkedUserUid));
     if (belongsToPartner) userDocs.set(userRef.path, userSnap);
-  }
+  });
 
   // Firebase Authentication terpisah dari dokumen users/{uid}. Penghapusan akun
   // login dilakukan setelah seluruh data operasional selesai dibersihkan, tetapi
   // sebelum profil akses dan dokumen induk Mitra dihapus.
   let deletedAuthUserCount = 0;
+  let alreadyMissingAuthUserCount = 0;
 
   const menuIds = new Set([
     ...menusSnap.docs.map(item => item.id),
@@ -8231,106 +8293,107 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
 
   // A POS transaction can contain items from multiple partners. Remove only this
   // partner's lines and preserve other partners' lines and their financial totals.
-  for (const transactionId of transactionIds) {
-    const saleRef = doc(db, "transactions", transactionId);
-    const saleSnap = await getDoc(saleRef);
-    if (!saleSnap.exists()) continue;
-    const sale = saleSnap.data();
-    const saleItems = Array.isArray(sale.items) ? sale.items : [];
-    const isPartnerLine = item => String(item?.partnerId || "") === normalizedPartnerId
-      || menuIds.has(String(item?.menuId || ""))
-      || deletedMovementIds.has(String(item?.movementId || ""));
-    const remainingItems = saleItems.filter(item => !isPartnerLine(item));
-    const removedItems = saleItems.filter(isPartnerLine);
-    const cashflowRefs = [];
+  // Read independent transactions in small parallel batches to avoid one-by-one waits.
+  const transactionIdList = [...transactionIds];
+  for (let offset = 0; offset < transactionIdList.length; offset += 20) {
+    const transactionBatch = transactionIdList.slice(offset, offset + 20);
+    await Promise.all(transactionBatch.map(async transactionId => {
+      const saleRef = doc(db, "transactions", transactionId);
+      const saleSnap = await getDoc(saleRef);
+      if (!saleSnap.exists()) return;
+      const sale = saleSnap.data();
+      const saleItems = Array.isArray(sale.items) ? sale.items : [];
+      const isPartnerLine = item => String(item?.partnerId || "") === normalizedPartnerId
+        || menuIds.has(String(item?.menuId || ""))
+        || deletedMovementIds.has(String(item?.movementId || ""));
+      const remainingItems = saleItems.filter(item => !isPartnerLine(item));
+      const removedItems = saleItems.filter(isPartnerLine);
+      const cashflowRefs = [];
 
-    // Closing harian menyimpan agregat transaksi. Kurangi hanya subtotal Mitra
-    // yang dihapus, dan hanya untuk transaksi yang masih berstatus selesai.
-    if (sale.status !== "cancelled") {
-      const adjustment = getClosingAdjustment(transactionBusinessDate(sale));
-      if (adjustment) {
-        const removedSubtotal = Math.max(0, Number(sale.total || 0) - (remainingItems.length
-          ? remainingItems.reduce((sum, item) => {
-              const storedSubtotal = Number(item?.subtotal);
-              const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
-              const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
-                ? storedSubtotal : fallbackSubtotal;
-              return sum + (Number.isSafeInteger(subtotal) && subtotal >= 0 ? subtotal : 0);
-            }, 0)
-          : 0));
-        adjustment.salesRemoved += removedSubtotal;
-        if (!remainingItems.length) adjustment.transactionCountRemoved += 1;
-        const paymentMethod = String(sale.paymentMethod || "cash").toLowerCase();
-        if (Object.prototype.hasOwnProperty.call(adjustment.paymentBreakdownRemoved, paymentMethod)) {
-          adjustment.paymentBreakdownRemoved[paymentMethod] += removedSubtotal;
-        }
-        if (paymentMethod === "kalap_operational") {
-          removedItems.forEach(item => {
-            const key = String(item?.menuId || item?.name || "");
-            if (!key) return;
-            const current = adjustment.operationalItemsRemoved.get(key) || { qty: 0, amount: 0 };
-            current.qty += Number(item?.qty || 0);
-            current.amount += Number(item?.subtotal || (Number(item?.price || 0) * Number(item?.qty || 0)));
-            adjustment.operationalItemsRemoved.set(key, current);
-          });
+      // Closing harian menyimpan agregat transaksi. Kurangi hanya subtotal Mitra
+      // yang dihapus, dan hanya untuk transaksi yang masih berstatus selesai.
+      if (sale.status !== "cancelled") {
+        const adjustment = getClosingAdjustment(transactionBusinessDate(sale));
+        if (adjustment) {
+          const removedSubtotal = Math.max(0, Number(sale.total || 0) - (remainingItems.length
+            ? remainingItems.reduce((sum, item) => {
+                const storedSubtotal = Number(item?.subtotal);
+                const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
+                const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
+                  ? storedSubtotal : fallbackSubtotal;
+                return sum + (Number.isSafeInteger(subtotal) && subtotal >= 0 ? subtotal : 0);
+              }, 0)
+            : 0));
+          adjustment.salesRemoved += removedSubtotal;
+          if (!remainingItems.length) adjustment.transactionCountRemoved += 1;
+          const paymentMethod = String(sale.paymentMethod || "cash").toLowerCase();
+          if (Object.prototype.hasOwnProperty.call(adjustment.paymentBreakdownRemoved, paymentMethod)) {
+            adjustment.paymentBreakdownRemoved[paymentMethod] += removedSubtotal;
+          }
+          if (paymentMethod === "kalap_operational") {
+            removedItems.forEach(item => {
+              const key = String(item?.menuId || item?.name || "");
+              if (!key) return;
+              const current = adjustment.operationalItemsRemoved.get(key) || { qty: 0, amount: 0 };
+              current.qty += Number(item?.qty || 0);
+              current.amount += Number(item?.subtotal || (Number(item?.price || 0) * Number(item?.qty || 0)));
+              adjustment.operationalItemsRemoved.set(key, current);
+            });
+          }
         }
       }
-    }
 
-    if (sale.cashflowId) {
-      const cashflowRef = doc(db, "cashflows", String(sale.cashflowId));
-      const cashflowSnap = await getDoc(cashflowRef);
-      if (cashflowSnap.exists()) cashflowRefs.push(cashflowSnap);
-    }
-    if (!cashflowRefs.length) {
-      const legacyCashflows = await getDocs(query(collection(db, "cashflows"), where("transactionId", "==", transactionId)));
-      cashflowRefs.push(...legacyCashflows.docs);
-    }
-
-    if (remainingItems.length) {
-      const remainingTotal = remainingItems.reduce((sum, item) => {
-        const storedSubtotal = Number(item?.subtotal);
-        const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
-        const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
-          ? storedSubtotal : fallbackSubtotal;
-        if (!Number.isSafeInteger(subtotal) || subtotal < 0 || !Number.isSafeInteger(sum + subtotal)) {
-          throw new Error(`Total transaksi ${sale.transactionCode || transactionId} tidak valid saat menghapus data mitra.`);
-        }
-        return sum + subtotal;
-      }, 0);
-      if (remainingTotal < 1) throw new Error(`Sisa transaksi ${sale.transactionCode || transactionId} tidak memiliki total yang valid.`);
-
-      const removedMovementIds = new Set(removedItems.map(item => String(item?.movementId || "")).filter(Boolean));
-      const movementIds = Array.isArray(sale.movementIds)
-        ? sale.movementIds.filter(id => !deletedMovementIds.has(String(id)) && !removedMovementIds.has(String(id)))
-        : remainingItems.map(item => item?.movementId).filter(Boolean);
-      const partnerSaleIds = Array.isArray(sale.partnerSaleIds)
-        ? sale.partnerSaleIds.filter(id => !deletedPartnerSaleIds.has(String(id)))
-        : [];
-      const cancelMovementIds = Array.isArray(sale.cancelMovementIds)
-        ? sale.cancelMovementIds.filter(id => !deletedMovementIds.has(String(id)))
-        : undefined;
-      const saleUpdate = {
-        items: remainingItems,
-        movementIds,
-        partnerSaleIds,
-        total: remainingTotal,
-        updatedAt: serverTimestamp()
-      };
-      if (cancelMovementIds) saleUpdate.cancelMovementIds = cancelMovementIds;
-      if (String(sale.paymentMethod || "").toLowerCase() === "cash" && Number.isSafeInteger(Number(sale.amountReceived))) {
-        saleUpdate.changeAmount = Math.max(0, Number(sale.amountReceived) - remainingTotal);
+      if (sale.cashflowId) {
+        const cashflowRef = doc(db, "cashflows", String(sale.cashflowId));
+        const cashflowSnap = await getDoc(cashflowRef);
+        if (cashflowSnap.exists()) cashflowRefs.push(cashflowSnap);
       }
-      addUpdate(saleRef, saleUpdate);
-      cashflowRefs.forEach(cashflowSnap => addUpdate(cashflowSnap.ref, { amount: remainingTotal, updatedAt: serverTimestamp() }));
-    } else {
-      addDelete(saleRef);
-      cashflowRefs.forEach(cashflowSnap => addDelete(cashflowSnap.ref));
       if (!cashflowRefs.length) {
         const legacyCashflows = await getDocs(query(collection(db, "cashflows"), where("transactionId", "==", transactionId)));
-        legacyCashflows.docs.forEach(item => addDelete(item.ref));
+        cashflowRefs.push(...legacyCashflows.docs);
       }
-    }
+
+      if (remainingItems.length) {
+        const remainingTotal = remainingItems.reduce((sum, item) => {
+          const storedSubtotal = Number(item?.subtotal);
+          const fallbackSubtotal = Number(item?.price) * Number(item?.qty);
+          const subtotal = Number.isSafeInteger(storedSubtotal) && storedSubtotal >= 0
+            ? storedSubtotal : fallbackSubtotal;
+          if (!Number.isSafeInteger(subtotal) || subtotal < 0 || !Number.isSafeInteger(sum + subtotal)) {
+            throw new Error(`Total transaksi ${sale.transactionCode || transactionId} tidak valid saat menghapus data mitra.`);
+          }
+          return sum + subtotal;
+        }, 0);
+        if (remainingTotal < 1) throw new Error(`Sisa transaksi ${sale.transactionCode || transactionId} tidak memiliki total yang valid.`);
+
+        const removedMovementIds = new Set(removedItems.map(item => String(item?.movementId || "")).filter(Boolean));
+        const movementIds = Array.isArray(sale.movementIds)
+          ? sale.movementIds.filter(id => !deletedMovementIds.has(String(id)) && !removedMovementIds.has(String(id)))
+          : remainingItems.map(item => item?.movementId).filter(Boolean);
+        const partnerSaleIds = Array.isArray(sale.partnerSaleIds)
+          ? sale.partnerSaleIds.filter(id => !deletedPartnerSaleIds.has(String(id)))
+          : [];
+        const cancelMovementIds = Array.isArray(sale.cancelMovementIds)
+          ? sale.cancelMovementIds.filter(id => !deletedMovementIds.has(String(id)))
+          : undefined;
+        const saleUpdate = {
+          items: remainingItems,
+          movementIds,
+          partnerSaleIds,
+          total: remainingTotal,
+          updatedAt: serverTimestamp()
+        };
+        if (cancelMovementIds) saleUpdate.cancelMovementIds = cancelMovementIds;
+        if (String(sale.paymentMethod || "").toLowerCase() === "cash" && Number.isSafeInteger(Number(sale.amountReceived))) {
+          saleUpdate.changeAmount = Math.max(0, Number(sale.amountReceived) - remainingTotal);
+        }
+        addUpdate(saleRef, saleUpdate);
+        cashflowRefs.forEach(cashflowSnap => addUpdate(cashflowSnap.ref, { amount: remainingTotal, updatedAt: serverTimestamp() }));
+      } else {
+        addDelete(saleRef);
+        cashflowRefs.forEach(cashflowSnap => addDelete(cashflowSnap.ref));
+      }
+    }));
   }
 
   // Bersihkan referensi menu dan hitung ulang agregat tanggal closing yang terdampak.
@@ -8418,9 +8481,11 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
 
   // Hapus identitas login setelah data operasional berhasil dibersihkan. Profil
   // users/{uid} dan dokumen Mitra masih tersedia untuk validasi server dan retry.
-  deletedAuthUserCount = await deletePartnerAuthenticationUsers(
+  const authenticationCleanup = await deletePartnerAuthenticationUsers(
     normalizedPartnerId, [...additionalUserIds, ...[...userDocs.values()].map(item => item.id)]
   );
+  deletedAuthUserCount = authenticationCleanup.deletedAuthUsers;
+  alreadyMissingAuthUserCount = authenticationCleanup.alreadyMissingAuthUsers;
 
   // Delete access profiles and partner master/archive documents last, after every
   // dependent Firestore record and Firebase Authentication identity is removed.
@@ -8449,7 +8514,8 @@ async function deletePartnerRecordsPermanently(partnerId, extraUserIds = [], par
     requestCount: requestDocs.size,
     transactionCount: transactionIds.size,
     deletedUserCount: userDocs.size,
-    deletedAuthUserCount
+    deletedAuthUserCount,
+    alreadyMissingAuthUserCount
   };
 }
 
@@ -8516,14 +8582,19 @@ async function deleteManagedPartner(partnerId, button) {
   )) return;
 
   setBusy(button, true, "Menghapus...");
+  setOperationLoading(true, "Menghapus data Mitra", "Membersihkan menu, stok, transaksi, ringkasan closing, dan akun login. Jangan tutup halaman ini.");
   try {
     const deletionResult = await deletePartnerRecordsPermanently(partnerId, [], partner.name);
     partnerListCurrentPage = 1;
-    toast(`Mitra ${partner.name}, ${deletionResult.deletedAuthUserCount} akun login, profil akses, dan seluruh data Firestore yang terkait berhasil dihapus.`, "success");
+    const authStatus = deletionResult.alreadyMissingAuthUserCount
+      ? ` ${deletionResult.alreadyMissingAuthUserCount} identitas login memang sudah tidak ada di Firebase Authentication.`
+      : "";
+    toast(`Mitra ${partner.name}, ${deletionResult.deletedAuthUserCount} identitas login, profil akses, dan seluruh data Firestore yang terkait berhasil dibersihkan.${authStatus}`, "success");
     renderIfPage("partners", "accounts");
   } catch (error) {
     toast(`Penghapusan mitra belum selesai: ${friendlyError(error)}. Identitas login mungkin sudah dihapus; tekan Hapus permanen lagi untuk melanjutkan pembersihan data.`, "error");
   } finally {
+    setOperationLoading(false);
     setBusy(button, false);
   }
 }
@@ -8594,26 +8665,32 @@ async function deleteManagedUser(userId,button) {
     : `Hapus akun ${user.displayName||user.email} beserta profil aksesnya dari KALAP?`;
   if(!await kalapConfirm(warning + "\n\nUntuk akun Mitra, identitas login Firebase Authentication juga akan dihapus melalui layanan server KALAP. Akun yang dihapus tidak dapat digunakan untuk masuk kembali.", {title:"Hapus akun secara permanen", confirmText:"Hapus akun", danger:true})) return;
   setBusy(button,true,"Menghapus...");
+  setOperationLoading(true, "Menghapus akun", partnerIdToDelete
+    ? "Membersihkan data Mitra, transaksi, ringkasan closing, dan identitas login. Jangan tutup halaman ini."
+    : "Menghapus profil akses dan identitas login akun.");
   try{
     if (partnerIdToDelete) {
-      await deletePartnerRecordsPermanently(partnerIdToDelete, [userId], user.partnerName || user.displayName || "");
-      toast("Profil akses Mitra dan seluruh data Firestore yang terkait berhasil dihapus.","success");
+      const deletionResult = await deletePartnerRecordsPermanently(partnerIdToDelete, [userId], user.partnerName || user.displayName || "");
+      const authStatus = deletionResult.alreadyMissingAuthUserCount
+        ? ` ${deletionResult.alreadyMissingAuthUserCount} identitas login sudah tidak ada sebelumnya di Firebase Authentication.`
+        : "";
+      toast(`Profil akses Mitra dan seluruh data Firestore yang terkait berhasil dibersihkan.${authStatus}`,"success");
     } else {
-      let deletedAuthUserCount = 0;
+      let authenticationCleanup = { deletedAuthUsers: 0, alreadyMissingAuthUsers: 0 };
       if (user.role === "partner") {
         // Akun Mitra yatim atau yang sudah tidak tertaut ke data mitra tetap
         // dihapus dari Authentication, tanpa menyentuh Mitra lain yang tertaut.
-        deletedAuthUserCount = await deletePartnerAuthenticationUsers(user.partnerId || "", [userId], false);
+        authenticationCleanup = await deletePartnerAuthenticationUsers(user.partnerId || "", [userId], false);
       }
       await deleteDoc(doc(db,"users",userId));
       store.users = store.users.filter(item => item.id !== userId);
       if (usersLoaded) await updateDailyCacheRows("users", store.users);
       toast(user.role === "partner"
-        ? `Profil akses dan ${deletedAuthUserCount} akun login Mitra berhasil dihapus.`
+        ? `Profil akses berhasil dihapus. ${authenticationCleanup.deletedAuthUsers} identitas login dihapus dan ${authenticationCleanup.alreadyMissingAuthUsers} sudah tidak ada sebelumnya.`
         : "Profil akses akun berhasil dihapus dari Firestore.","success");
     }
   } catch(error){toast(`Penghapusan akun belum selesai: ${friendlyError(error)}. Identitas login mungkin sudah dihapus; coba hapus kembali untuk melanjutkan pembersihan data.`,"error");}
-  finally{setBusy(button,false);}
+  finally{setOperationLoading(false);setBusy(button,false);}
 }
 
 async function sendManagedUserPasswordReset(userId,button) {
@@ -9852,7 +9929,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.41", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.2.42", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -9868,15 +9945,19 @@ $("#login-form").addEventListener("submit", async event => {
   if (!isFirebaseConfigured) return;
   const button=$("#login-submit");
   setBusy(button,true,"Menghubungkan...");
+  setOperationLoading(true, "Menghubungkan ke KALAP", "Memverifikasi email dan kata sandi akun.");
   try {
     const remember = $("#login-remember")?.checked === true;
     await authPersistenceReady.catch(() => {});
-    await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
+    if (authPersistenceMode !== remember) {
+      await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
+      authPersistenceMode = remember;
+    }
     await signInWithEmailAndPassword(auth, $("#login-email").value.trim(), $("#login-password").value);
     saveRememberMePreference(remember);
     $("#login-password").value="";
   }
-  catch(error){toast(friendlyError(error),"error");}
+  catch(error){setOperationLoading(false);toast(friendlyError(error),"error");}
   finally{setBusy(button,false);}
 });
 $("#toggle-password").addEventListener("click",()=>{

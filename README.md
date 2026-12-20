@@ -1,4 +1,23 @@
-# KALAP Management System v2.2.41
+# KALAP Management System v2.2.42
+
+
+## Revisi v2.2.42 — Loading login, penghapusan Mitra, dan indeks closing
+
+- Login menampilkan loading overlay saat aplikasi menginisialisasi Firebase, memverifikasi kredensial, dan memeriksa profil akses. Pada login pertama tanpa cache, halaman tidak lagi tampak diam saat profil sedang dimuat; dashboard dibuka setelah profil akses berhasil dimuat. Pada sesi yang memiliki cache profil, dashboard dapat tampil lebih cepat dari cache lalu diverifikasi ulang di background.
+- Penghapusan Mitra dan penghapusan akun Mitra dari halaman Akun Pengguna menampilkan loading overlay selama proses pembersihan, bukan hanya mengubah teks tombol.
+- Query ringkasan closing `partnerSummaries` memakai indeks cakupan `COLLECTION_GROUP` untuk `partnerId` dan `partnerName`. Indeks cakupan koleksi biasa tetap dipertahankan.
+- Pembacaan transaksi dalam proses penghapusan dijalankan per kelompok paralel terbatas; pencarian cashflow cadangan tidak diulang setelah hasilnya sudah diperoleh.
+- Cloud Function menghapus identitas Authentication dalam kelompok paralel terbatas. UID yang sudah tidak ada di Authentication tetap diperlakukan sebagai kondisi selesai, sehingga penghapusan dapat dilanjutkan saat dicoba ulang.
+- Tidak mengubah Firestore Rules, struktur dokumen, alur POS, stok, closing, keuangan, maupun tampilan halaman lain.
+
+### Deploy revisi v2.2.42
+
+1. Dari folder proyek, deploy indeks Firestore: `firebase deploy --only firestore:indexes`. Jika Firebase CLI menampilkan indeks lama yang belum tercantum di file lokal, pilih **No** untuk mempertahankan indeks tersebut; jangan menyetujui penghapusan indeks lama.
+2. Tunggu sampai indeks `partnerSummaries` untuk `partnerId` dan `partnerName` berstatus **Enabled** di Firebase Console → Firestore Database → Indexes.
+3. Deploy Cloud Function yang diperbarui: `firebase deploy --only functions:deletePartnerAuthUsers`.
+4. Unggah `index.html` dan `service-worker.js` terbaru ke hosting KALAP, lalu lakukan hard refresh (`Ctrl + Shift + R`).
+
+Indeks dan Cloud Function perlu dideploy ke project `kalap-63628`; memperbarui file hosting saja belum menerapkan perubahan server tersebut.
 
 ## Revisi v2.2.41 — Penghapusan permanen akun Mitra
 
@@ -80,8 +99,8 @@ Untuk akun SPV, tombol ekspor CSV semua menu tetap tersedia seperti sebelumnya.
 
 ## Berkas dan pemasangan
 
-- `index.html`: aplikasi KALAP v2.2.41.
-- `service-worker.js`: cache shell v2.2.41 agar file baru dimuat.
+- `index.html`: aplikasi KALAP v2.2.42.
+- `service-worker.js`: cache shell v2.2.42 agar file baru dimuat.
 - `functions/index.js` dan `functions/package.json`: Cloud Function untuk menghapus akun login Mitra melalui Admin SDK.
 - `firebase.json` dan `.firebaserc`: konfigurasi deployment yang menunjuk ke project `kalap-63628`.
 - `firestore.rules` dan `firestore.indexes.json` dipertahankan tanpa perubahan.
