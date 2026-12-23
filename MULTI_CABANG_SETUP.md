@@ -1,4 +1,4 @@
-# Panduan pemasangan KALAP Multi-Cabang v2.3.0
+# Panduan pemasangan KALAP Multi-Cabang v2.3.1
 
 ## Perubahan yang termasuk
 
@@ -13,7 +13,7 @@
 - Seluruh data operasional lama yang belum memiliki `branchId` akan ditetapkan sebagai **Cabang 1** (`cabang-1`).
 - Dokumen lama tidak dihapus dan ID transaksi/menu/closing yang sudah ada tetap dipertahankan. ID closing Cabang 1 tetap memakai `YYYY-MM-DD`; cabang lain memakai `branchId__YYYY-MM-DD`.
 - Akun SPV/Kasir yang sudah ada dan belum memiliki cabang akan ditempatkan otomatis ke Cabang 1 saat migrasi pertama.
-- Cloud Function `initializeBranchData` berjalan otomatis ketika Superadmin pertama kali login memakai versi aplikasi baru. Function memakai penanda migrasi satu kali agar proses yang sudah berhasil tidak diulang. Jika terjadi kegagalan sebelum selesai, login Superadmin berikutnya dapat mencoba kembali.
+- Cloud Function `initializeBranchData` berjalan otomatis di latar belakang setelah Superadmin berhasil login. Kegagalan migrasi tidak memblokir login akun pusat; status dan tombol **Coba lagi** akan muncul di dashboard. Function memakai penanda migrasi satu kali agar proses yang sudah berhasil tidak diulang.
 
 **Sebelum memulai:** buat backup/export Firestore dan simpan salinan folder proyek lama. Lakukan pemasangan pada waktu operasional sedang dihentikan sementara; jangan biarkan SPV/Kasir login di tengah migrasi dan pergantian Rules.
 
@@ -46,7 +46,7 @@ Folder `.firebaserc` pada paket ini menunjuk ke project Firebase `kalap-63628`. 
 
 4. Unggah/commit file aplikasi baru ke repository GitHub yang menjadi sumber GitHub Pages, minimal `index.html` dan `service-worker.js`. Sertakan juga file proyek yang berubah (`firestore.rules`, `firestore.indexes.json`, `functions/index.js`, `functions/package.json`, `functions/package-lock.json`, `firebase.json`, dan README/panduan ini) pada repository sumber agar konfigurasi deployment tetap sinkron. Jangan menghapus aset/icon yang sudah ada di repository hosting.
 
-5. Buka aplikasi hasil hosting yang baru dan login memakai akun **Superadmin pusat**. Saat login, aplikasi memanggil `initializeBranchData`; tunggu sampai dashboard pusat tampil dan menu **Cabang → Cabang 1** muncul. Tahap ini menambahkan `branches/cabang-1`, mengisi `branchId: "cabang-1"` pada data lama, dan menempatkan SPV/Kasir lama ke Cabang 1.
+5. Buka aplikasi hasil hosting yang baru dan login memakai akun **Superadmin pusat**. Login akan berhasil terlepas dari proses migrasi. Setelah dashboard terbuka, aplikasi menjalankan `initializeBranchData` di latar belakang. Pastikan proses berhasil dan menu **Cabang → Cabang 1** muncul. Tahap ini menambahkan `branches/cabang-1`, mengisi `branchId: "cabang-1"` pada data lama, dan menempatkan SPV/Kasir lama ke Cabang 1. Jika migrasi gagal, baca pesan di dashboard dan gunakan **Coba lagi** setelah memperbaiki penyebabnya.
 
 6. Setelah migrasi Cabang 1 berhasil, deploy Firestore Rules baru:
 

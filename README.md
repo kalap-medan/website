@@ -1,4 +1,11 @@
-# KALAP Management System v2.3.0
+# KALAP Management System v2.3.1
+
+## Revisi v2.3.1 — Perbaikan login Superadmin pusat
+
+- Login Superadmin tidak lagi diblokir oleh kegagalan Cloud Function migrasi Cabang 1. Autentikasi dan pemuatan dashboard pusat diselesaikan terlebih dahulu; migrasi berjalan di latar belakang.
+- Dashboard pusat menampilkan status jika migrasi cabang masih berjalan atau gagal, beserta tombol **Coba lagi**. Pesan kegagalan membedakan fungsi yang belum dideploy dari kegagalan internal fungsi.
+- Akun SPV/Kasir tetap memerlukan `branchId` yang valid sebelum dapat masuk, sehingga pembatasan akses cabang tidak dilonggarkan.
+- Cache PWA diperbarui ke v2.3.1 agar browser mengambil alur login yang sudah diperbaiki.
 
 ## Revisi v2.3.0 — Pengelolaan banyak cabang
 
@@ -10,7 +17,7 @@
 - Cloud Function `initializeBranchData` menyiapkan Cabang 1 dan melakukan migrasi satu kali terhadap data lama serta akun SPV/Kasir lama. Data lama tidak dihapus.
 - Pemisahan akun dan data Mitra belum dilakukan pada tahap ini; alur Mitra tetap seperti sebelumnya.
 
-**Penting:** sebelum rilis, ekspor/cadangkan Firestore. Deploy Cloud Function, indeks, dan Firestore Rules sesuai `MULTI_CABANG_SETUP.md`. Setelah versi hosting diperbarui, login Superadmin terlebih dahulu untuk menjalankan migrasi Cabang 1; jangan login SPV/Kasir sebelum migrasi selesai dan Firestore Rules baru aktif.
+**Penting:** sebelum rilis, ekspor/cadangkan Firestore. Deploy Cloud Function, indeks, dan Firestore Rules sesuai `MULTI_CABANG_SETUP.md`. Login Superadmin tidak lagi diblokir oleh migrasi; pastikan migrasi Cabang 1 berhasil sebelum akun SPV/Kasir mulai digunakan dan sebelum aturan cabang diberlakukan.
 
 Berkas lengkap dan urutan deploy GitHub Hosting dijelaskan di `MULTI_CABANG_SETUP.md`.
 
