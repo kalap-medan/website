@@ -4192,9 +4192,12 @@ function onDataError(error) {
   if (key === lastDataErrorKey && now - lastDataErrorAt < 8000) return;
   lastDataErrorKey = key;
   lastDataErrorAt = now;
-  if (error?.code === "permission-denied") toast("Firebase menolak akses data ini. Periksa role akun dan Firestore Rules.", "error");
-  else if (error?.code === "failed-precondition") toast("Query Firestore gagal. Versi ini menggunakan query satu-field; periksa Rules dan pastikan index konfigurasi terbaru telah digunakan.", "error");
-  else toast(friendlyError(error), "error");
+  if (error?.code === "permission-denied") toast("Firebase menolak query data ini. Periksa akun aktif dan Firestore Rules terbaru.", "error");
+  else if (error?.code === "failed-precondition") {
+    const detail = String(error?.message || "").trim();
+    console.error("Firestore failed-precondition detail:", detail);
+    toast(`Query Firestore belum dapat dijalankan. Deploy indeks terbaru dengan firebase deploy --only firestore:indexes dan tunggu status Enabled.${detail ? ` Detail: ${detail.slice(0, 180)}` : ""}`, "error");
+  } else toast(friendlyError(error), "error");
 }
 function renderIfPage(...pages) { if (pages.includes(activePage)) renderPage(); }
 

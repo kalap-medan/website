@@ -1198,7 +1198,7 @@ service cloud.firestore {
           && request.resource.data.startedAt == request.time
           && request.resource.data.closedAt == null
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'status', 'startedAt', 'startedByUid', 'startedByName', 'closedAt'
+            'status', 'startedAt', 'startedByUid', 'startedByName', 'closedAt', 'historicalCloseOnly', 'createdAt'
           ]))
         ||
         // Header ditutup bersama ringkasan mitra dan snapshot saldo sebelum stok dikosongkan.

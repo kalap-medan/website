@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.3.3">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.3.6">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.3.3">
-  <title>KALAP Management System v2.3.3</title>
+  <meta name="application-version" content="2.3.6">
+  <title>KALAP Management System v2.3.6</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -100,14 +100,19 @@ input::placeholder, textarea::placeholder { color: #adb5ad; }
 .branch-nav-toggle { width:100%; }
 .branch-chevron { margin-left:auto; color:#879187; font-size:13px; }
 .branch-nav-list { display:grid; gap:3px; margin:0 0 5px 12px; padding:5px 0 5px 11px; border-left:1px solid rgba(255,255,255,.13); }
-.branch-nav-option { display:flex; align-items:center; gap:9px; width:100%; min-width:0; border:0; border-radius:8px; background:transparent; color:#aab4aa; padding:9px 10px; text-align:left; font-size:11px; font-weight:600; }
+.branch-nav-row { display:flex; align-items:center; gap:3px; min-width:0; }
+.branch-nav-option { display:flex; align-items:center; gap:9px; flex:1; width:100%; min-width:0; border:0; border-radius:8px; background:transparent; color:#aab4aa; padding:9px 10px; text-align:left; font-size:11px; font-weight:600; }
 .branch-nav-option:hover,.branch-nav-option.active { background:rgba(255,255,255,.09); color:#fff; }
+.branch-nav-rename { flex:0 0 40px; width:40px; min-width:40px; height:28px; display:grid; place-items:center; border:0; border-radius:7px; background:transparent; color:#9ba69b; cursor:pointer; }
+.branch-nav-rename:hover { background:rgba(255,255,255,.1); color:#fff; }
 .branch-option-dot { width:7px; height:7px; border-radius:50%; flex:0 0 7px; background:#879187; }
 .branch-nav-option.active .branch-option-dot { background:var(--accent); }
 .branch-option-check { margin-left:auto; color:var(--accent); }
 .branch-nav-empty { padding:8px 10px; color:#7f8b80; font-size:10px; }
 .branch-nav-create { display:flex; gap:8px; align-items:center; width:100%; border:1px dashed rgba(199,236,105,.35); border-radius:8px; background:rgba(199,236,105,.06); color:var(--accent); padding:9px 10px; margin-top:4px; font-size:11px; font-weight:700; }
 .branch-nav-create:hover { background:rgba(199,236,105,.12); }
+.finance-metric-picker { display:flex; align-items:center; gap:7px; color:#8b8178; font-size:10px; font-weight:600; }
+.finance-metric-picker select { min-width:92px; border:1px solid #e6ddd3; border-radius:8px; background:#fff; color:#41362f; padding:7px 9px; font:inherit; font-size:11px; }
 
 .nav-icon { display: inline-grid; place-items: center; width: 18px; font-size: 15px; opacity: .9; }
 .sidebar-bottom { margin-top: auto; }
@@ -1356,7 +1361,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.3.3</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.3.6</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1466,6 +1471,8 @@ let branchMenuExpanded = false;
 let branchMigrationStatus = "idle";
 let branchMigrationError = null;
 let branchMigrationPromise = null;
+let branchMigrationMarkerCheckPromise = null;
+let branchMigrationVerifiedUid = "";
 let activePage = "dashboard";
 
 function effectiveBranchId() {
@@ -1473,13 +1480,16 @@ function effectiveBranchId() {
   if (["spv", "cashier"].includes(profile?.role)) return String(profile.branchId || "") || null;
   return null;
 }
-function branchQuery(collectionName, ...constraints) {
+function branchQueryForBranch(collectionName, branchId, ...constraints) {
   const ref = firestoreCollection(db, collectionName);
-  const branchId = effectiveBranchId();
-  if (BRANCH_SCOPED_COLLECTIONS.has(String(collectionName)) && branchId) {
-    return firestoreQuery(ref, where("branchId", "==", branchId), ...constraints);
+  const scopedBranchId = String(branchId || "").trim();
+  if (BRANCH_SCOPED_COLLECTIONS.has(String(collectionName)) && scopedBranchId) {
+    return firestoreQuery(ref, where("branchId", "==", scopedBranchId), ...constraints);
   }
   return firestoreQuery(ref, ...constraints);
+}
+function branchQuery(collectionName, ...constraints) {
+  return branchQueryForBranch(collectionName, effectiveBranchId(), ...constraints);
 }
 function branchClosingId(dateKey, branchId = effectiveBranchId()) {
   const key = String(dateKey || "");
@@ -1507,14 +1517,22 @@ function branchScopedRefPath(ref) {
 }
 function branchPayloadForRef(ref, payload) {
   if (!payload || typeof payload !== "object" || !branchScopedRefPath(ref)) return payload;
-  const branchId = effectiveBranchId();
+  const activeBranchId = effectiveBranchId();
+  // Superadmin pusat boleh menjalankan tugas lintas cabang dengan branchId eksplisit
+  // (misalnya closing semua cabang). Role lain tidak boleh memilih branchId sendiri.
+  const branchId = profile?.role === "superadmin"
+    ? String(payload.branchId || activeBranchId || "").trim()
+    : String(activeBranchId || "").trim();
   if (profile?.role === "superadmin" && !branchId) {
     // Transfer Mitra masih menjadi proses pusat sampai pemisahan Mitra dibahas pada tahap berikutnya.
     if (String(ref.path || "").split("/")[0] === "partnerPayouts") return payload;
     throw new Error("Pilih cabang terlebih dahulu sebelum menyimpan data operasional cabang.");
   }
-  if (branchId) return { ...payload, branchId };
-  return payload;
+  if (!branchId) return payload;
+  if (profile?.role !== "superadmin" && payload.branchId && String(payload.branchId) !== branchId) {
+    throw new Error("Akun ini tidak dapat menulis data ke cabang lain.");
+  }
+  return { ...payload, branchId };
 }
 function addDoc(ref, payload, ...options) {
   return firestoreAddDoc(ref, branchPayloadForRef(ref, payload), ...options);
@@ -1556,6 +1574,7 @@ let financeChartRangeCustomized = false;
 let financeBookMonth = jakartaMonthKey(new Date());
 let manualCashBookEntries = [];
 let financeManualRevenueLoading = false;
+let financeBranchChartMetric = "omzet";
 let manualCashBookLoading = false;
 let manualCashBookError = "";
 let manualCashBookUnsubscribers = [];
@@ -1610,6 +1629,7 @@ let pageScopedUnsubscribers = [];
 let pageSubscriptionKey = "";
 let allRoleSubscriptionsStarted = false;
 let closingSummariesDateKey = "";
+let dailyClosingHistoryUnsubscriber = null;
 let menusLoaded = false;
 let partnersLoaded = false;
 let usersLoaded = false;
@@ -1628,7 +1648,7 @@ let financeUnsubscribers = [];
 let store = {
   menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [],
   dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [],
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], financePartnerSales: [],
   transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [],
   dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null
 };
@@ -1646,8 +1666,8 @@ let stockDailyDateKey = jakartaDateKey(new Date());
 let stockDailySearchQuery = "";
 let stockDailyCurrentPage = 1;
 const stockDailyPageSize = 15;
-let stockRolloverDayKey = "";
-let stockRolloverPromise = null;
+const stockRolloverCompletedKeys = new Set();
+const stockRolloverPromises = new Map();
 let stockRequestExpiryDayKey = "";
 let stockRequestExpiryPromise = null;
 let busy = false;
@@ -1747,34 +1767,39 @@ function menuStockForDate(menu, dateKey = jakartaDateKey(new Date()), respectClo
 
 // Persediaan produk Mitra adalah saldo harian, bukan saldo yang dibawa antarhari.
 // Pada pemasangan pertama, stok yang benar-benar masuk hari ini tetap dipertahankan.
-async function rolloverPartnerStocksForDate(dateKey = jakartaDateKey(new Date())) {
+async function rolloverPartnerStocksForDate(dateKey = jakartaDateKey(new Date()), branchIdOverride = effectiveBranchId(), options = {}) {
+  const { allowOwnClosingLock = false } = options;
   if (!db || !profile || !["superadmin", "spv"].includes(profile.role)) return { reset: 0, currentDayStock: 0 };
-  if (stockRolloverDayKey === dateKey) return { reset: 0, currentDayStock: 0 };
-  if (stockRolloverPromise) return stockRolloverPromise;
-  stockRolloverPromise = (async () => {
+  const branchId = String(branchIdOverride || "").trim();
+  if (!branchId) throw new Error("Cabang harus ditentukan sebelum saldo stok dipersiapkan.");
+  const rolloverKey = `${branchId}:${dateKey}`;
+  if (stockRolloverCompletedKeys.has(rolloverKey)) return { reset: 0, currentDayStock: 0 };
+  if (stockRolloverPromises.has(rolloverKey)) return stockRolloverPromises.get(rolloverKey);
+  const rolloverPromise = (async () => {
     let rolloverPhase = "membaca status closing harian";
     try {
-    // Jangan membangun ulang saldo jika tanggal yang diminta sudah masuk proses closing.
-    // Tanpa pemeriksaan ini, sesi baru yang dibuka setelah closing dapat menulis kembali
-    // saldo dari pergerakan hari yang sudah ditutup.
-    const closingSnap = await getDocFromServer(doc(db, "dailyClosings", dateKey));
-    if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(String(closingSnap.data().status || ""))) {
-      stockRolloverDayKey = dateKey;
+    // Jangan membangun ulang saldo jika tanggal cabang ini sudah masuk proses closing.
+    const closingId = branchClosingId(dateKey, branchId);
+    const closingSnap = await getDocFromServer(firestoreDoc(db, "dailyClosings", closingId));
+    const closingStatus = closingSnap.exists() ? String(closingSnap.data().status || "") : "open";
+    if (closingStatus === "closed" || closingStatus === "reopening" || (closingStatus === "closing" && !allowOwnClosingLock)) {
+      stockRolloverCompletedKeys.add(rolloverKey);
       return { reset: 0, currentDayStock: 0, locked: true };
     }
     rolloverPhase = "membaca daftar menu";
     const start = dateFromKey(dateKey);
     const end = new Date(start.getTime() + 86400000);
-    const menusQuery = branchQuery("menus", orderBy("name", "asc"), limit(3000));
-    const todayMovementsQuery = branchQuery("stockMovements",
+    const menusQuery = branchQueryForBranch("menus", branchId, orderBy("name", "asc"), limit(3000));
+    const todayMovementsQuery = branchQueryForBranch("stockMovements", branchId,
       where("createdAt", ">=", Timestamp.fromDate(start)),
       where("createdAt", "<", Timestamp.fromDate(end)), limit(10000));
-    const businessDateMovementsQuery = branchQuery("stockMovements",
+    const businessDateMovementsQuery = branchQueryForBranch("stockMovements", branchId,
       where("businessDate", "==", dateKey), limit(10000));
     rolloverPhase = "membaca catatan pergerakan stok";
+    const canUseCurrentMenuCache = String(effectiveBranchId() || "") === branchId && menusLoaded;
     const [menuDocs, movementSnaps] = await Promise.all([
-      menusLoaded
-        ? Promise.resolve(store.menus.map(menu => ({ id: menu.id, data: () => menu, ref: doc(db, "menus", menu.id) })))
+      canUseCurrentMenuCache
+        ? Promise.resolve(store.menus.map(menu => ({ id: menu.id, data: () => menu, ref: firestoreDoc(db, "menus", menu.id) })))
         : getDocsFromServer(menusQuery).then(snap => snap.docs),
       Promise.all([getDocsFromServer(todayMovementsQuery), getDocsFromServer(businessDateMovementsQuery)])
     ]);
@@ -1817,14 +1842,15 @@ async function rolloverPartnerStocksForDate(dateKey = jakartaDateKey(new Date())
       updates.slice(i, i + rolloverBatchSize).forEach(item => batch.update(item.ref, item.data));
       await batch.commit();
     }
-    stockRolloverDayKey = dateKey;
+    stockRolloverCompletedKeys.add(rolloverKey);
     return { reset, currentDayStock };
     } catch (error) {
       try { error.kalapRolloverPhase = rolloverPhase; } catch (_) {}
       throw error;
     }
-  })().finally(() => { stockRolloverPromise = null; });
-  return stockRolloverPromise;
+  })().finally(() => { stockRolloverPromises.delete(rolloverKey); });
+  stockRolloverPromises.set(rolloverKey, rolloverPromise);
+  return rolloverPromise;
 }
 
 // Pengajuan dari tanggal sebelumnya tidak lagi menjadi notifikasi atau mengunci menu baru.
@@ -3425,7 +3451,8 @@ async function callApi(name, payload = {}) {
     return await runTransaction(db, async tx => {
       const movementSnap = await tx.get(movementRef);
       const closingSnap = await tx.get(doc(db, "dailyClosings", businessDate));
-      if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(String(closingSnap.data().status || ""))) {
+      const closingStatus = closingSnap.exists() ? String(closingSnap.data().status || "") : "open";
+    if (closingStatus === "closed" || closingStatus === "reopening" || (closingStatus === "closing" && !allowOwnClosingLock)) {
         throw new Error("Closing harian sudah dilakukan. Stok hari ini tidak dapat diedit lagi.");
       }
       if (!movementSnap.exists()) throw new Error("Batch stok tidak ditemukan.");
@@ -3525,7 +3552,8 @@ async function callApi(name, payload = {}) {
       return await runTransaction(db, async tx => {
         const movementSnap = await tx.get(movementRef);
         const closingSnap = await tx.get(doc(db, "dailyClosings", businessDate));
-        if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(String(closingSnap.data().status || ""))) {
+        const closingStatus = closingSnap.exists() ? String(closingSnap.data().status || "") : "open";
+    if (closingStatus === "closed" || closingStatus === "reopening" || (closingStatus === "closing" && !allowOwnClosingLock)) {
           throw new Error("Closing harian sudah dilakukan. Stok hari ini tidak dapat diubah lagi.");
         }
         if (!movementSnap.exists()) throw new Error("Batch stok harian sudah tidak tersedia.");
@@ -4398,7 +4426,7 @@ function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, 
 }
 function resetStore() {
   store = { menus: [], partners: [], users: [], transactions: [], cashflows: [], movements: [], dashboardTransactions: [], dashboardCashflows: [], dashboardMovements: [], dashboardManualRevenue: [],
-  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
+  dashboardTodayTransactions: [], dashboardTodayMovements: [], dashboardTodayCashflows: [], dashboardTodayManualRevenue: [], financeTransactions: [], financeCashflows: [], financeManualRevenue: [], financePartnerSales: [], transferSales: [], partnerPayouts: [], partnerSales: [], stockRequests: [], pendingStockRequests: [], labelPrintRequests: [], pendingLabelPrintRequests: [], dailyStockMovements: [], partnerManagementTodayMovements: [], dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null };
   menusLoaded = false;
   partnersLoaded = false;
   usersLoaded = false;
@@ -4520,33 +4548,155 @@ function renderBranchMigrationNotice() {
   return `<section class="panel" style="margin-bottom:14px;border:1px solid ${failed ? "#d9a441" : "#9ab6d2"};background:${failed ? "#fffaf0" : "#f4f8fc"}"><div class="panel-header"><div><h3 class="panel-title">${failed ? "Persiapan cabang belum selesai" : running ? "Menyiapkan data cabang pertama" : "Hubungkan data lama ke cabang pertama"}</h3><div class="panel-subtitle">${escapeHtml(message)}</div></div>${button}</div></section>`;
 }
 
+async function verifyBranchMigrationStatusFromServer() {
+  if (profile?.role !== "superadmin") return false;
+  if (branchMigrationMarkerCheckPromise) return branchMigrationMarkerCheckPromise;
+  const actorUid = String(profile.uid || currentUser?.uid || "");
+  let task;
+  task = Promise.resolve().then(async () => {
+    try {
+      const [branchSnap, markerSnap] = await Promise.all([
+        getDocFromServer(firestoreDoc(db, "branches", DEFAULT_BRANCH_ID)),
+        getDocFromServer(firestoreDoc(db, "systemMeta", "branchMigrationV1"))
+      ]);
+      if (String(profile?.uid || currentUser?.uid || "") !== actorUid) return false;
+      const branchData = branchSnap.exists() ? branchSnap.data() : null;
+      const markerCompleted = markerSnap.exists() && markerSnap.data()?.completed === true;
+      // Marker sistem menjadi sumber konfirmasi jika metadata cabang tertinggal.
+      // Cabang harus tetap ada; marker yatim tidak dianggap sebagai migrasi siap.
+      const completed = Boolean(branchData) && (branchData.legacyDataMigrated === true || markerCompleted);
+      if (completed && markerCompleted && branchData.legacyDataMigrated !== true) {
+        try {
+          await updateDoc(firestoreDoc(db, "branches", DEFAULT_BRANCH_ID), {
+            legacyDataMigrated: true
+          });
+        } catch (repairError) {
+          // Migrasi tetap selesai karena marker server sudah final; perbaikan metadata
+          // akan dicoba lagi pada pemeriksaan berikutnya.
+          console.warn("Marker migrasi selesai, tetapi metadata Cabang 1 belum dapat diselaraskan.", repairError);
+        }
+      }
+      const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+      if (defaultBranch && completed) defaultBranch.legacyDataMigrated = true;
+      branchMigrationStatus = completed ? "complete" : (branchData ? "pending" : "idle");
+      if (completed) branchMigrationError = null;
+      if (activePage === "dashboard") renderPage();
+      return completed;
+    } catch (error) {
+      console.warn("Pemeriksaan status migrasi cabang dari server gagal; status lokal tidak dianggap selesai.", error);
+      if (profile?.role === "superadmin" && branches.some(item => item.id === DEFAULT_BRANCH_ID)
+        && branchMigrationStatus !== "running") {
+        branchMigrationStatus = "pending";
+        if (activePage === "dashboard") renderPage();
+      }
+      return false;
+    }
+  }).finally(() => {
+    if (branchMigrationMarkerCheckPromise === task) branchMigrationMarkerCheckPromise = null;
+  });
+  branchMigrationMarkerCheckPromise = task;
+  return task;
+}
+
 function subscribeBranches() {
   if (profile?.role !== "superadmin") return;
-  const unsubscribe = onSnapshot(firestoreQuery(collection(db, "branches"), orderBy("createdAt", "asc"), limit(200)), snapshot => {
+  const unsubscribe = onSnapshot(firestoreQuery(collection(db, "branches"), orderBy("createdAt", "asc"), limit(200)), { includeMetadataChanges: true }, snapshot => {
     branches = snapshot.docs.map(item => ({ id: item.id, ...item.data() }))
       .filter(item => item.active !== false)
       .sort((a, b) => (a.isDefault === true ? -1 : b.isDefault === true ? 1 : 0)
         || String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
     branchesLoaded = true;
     if (selectedBranchId && !branches.some(item => item.id === selectedBranchId)) selectedBranchId = null;
-    const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
-    if (!defaultBranch) branchMigrationStatus = "idle";
-    else if (defaultBranch.legacyDataMigrated === true) branchMigrationStatus = "complete";
-    else if (branchMigrationStatus !== "running" && branchMigrationStatus !== "error") branchMigrationStatus = "pending";
+    // Snapshot cache browser bisa berisi nilai lama legacyDataMigrated=false.
+    // Hanya snapshot server yang boleh mengubah status migrasi yang dipersistenkan.
+    if (snapshot.metadata?.fromCache !== true) {
+      const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+      if (!defaultBranch) {
+        branchMigrationStatus = "idle";
+        branchMigrationVerifiedUid = profile?.uid || "";
+      } else if (defaultBranch.legacyDataMigrated === true) {
+        branchMigrationStatus = "complete";
+        branchMigrationError = null;
+        branchMigrationVerifiedUid = profile?.uid || "";
+      } else if (branchMigrationStatus !== "running" && branchMigrationVerifiedUid !== String(profile?.uid || "")) {
+        // Periksa marker server satu kali per sesi akun; marker yang sudah selesai
+        // akan menandai status complete walau snapshot cabang dari cache tertinggal.
+        branchMigrationVerifiedUid = String(profile?.uid || "");
+        void verifyBranchMigrationStatusFromServer();
+      }
+    }
     renderNav();
     if (["dashboard", "accounts"].includes(activePage)) renderPage();
   }, onDataError);
   unsubscribers.push(unsubscribe);
 }
 
+function openRenameBranchModal(branchId) {
+  if (profile?.role !== "superadmin") return;
+  const branch = branches.find(item => item.id === String(branchId));
+  if (!branch) return toast("Cabang tidak ditemukan.", "error");
+  const root = $("#modal-root");
+  root.innerHTML = `<div class="modal-backdrop" data-branch-modal-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="rename-branch-title"><div class="modal-head"><div><h2 id="rename-branch-title">Ubah nama cabang</h2><p>Perubahan nama tidak mengubah ID cabang, akun SPV/Kasir, transaksi, stok, maupun riwayat closing.</p></div><button type="button" class="modal-close" data-branch-modal-close aria-label="Tutup">×</button></div><form id="rename-branch-form"><div class="form-field"><label for="rename-branch-name">Nama cabang</label><input id="rename-branch-name" name="name" maxlength="80" required value="${escapeHtml(branch.name || "")}"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-modal-close>Batal</button><button type="submit" class="btn btn-primary">Simpan nama</button></div></form></section></div>`;
+  root.querySelectorAll("[data-branch-modal-close], [data-branch-modal-backdrop]").forEach(element => element.addEventListener("click", event => {
+    if (event.target === element || element.matches("[data-branch-modal-close]")) root.innerHTML = "";
+  }));
+  $("#rename-branch-form", root)?.addEventListener("submit", event => renameBranchSubmit(event, branch.id));
+  $("#rename-branch-name", root)?.focus();
+}
+
+async function renameBranchSubmit(event, branchId) {
+  event.preventDefault();
+  if (profile?.role !== "superadmin") return;
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const name = String(new FormData(form).get("name") || "").trim();
+  if (!name) return toast("Nama cabang wajib diisi.", "error");
+  if (name.length > 80) return toast("Nama cabang maksimal 80 karakter.", "error");
+  setBusy(button, true, "Menyimpan...");
+  try {
+    const existingSnap = await getDocsFromServer(firestoreQuery(collection(db, "branches"), limit(200)));
+    const duplicate = existingSnap.docs.find(item => item.id !== branchId
+      && String(item.data().name || "").trim().toLowerCase() === name.toLowerCase());
+    if (duplicate) throw new Error("Nama cabang tersebut sudah digunakan.");
+    await updateDoc(firestoreDoc(db, "branches", branchId), {
+      name,
+      nameCustomized: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: profile.uid
+    });
+    const persistedBranch = await getDocFromServer(firestoreDoc(db, "branches", branchId));
+    if (!persistedBranch.exists() || String(persistedBranch.data()?.name || "").trim() !== name) {
+      throw new Error("Firebase belum mengonfirmasi nama cabang yang baru. Muat ulang daftar cabang sebelum mencoba lagi.");
+    }
+    const localBranch = branches.find(item => item.id === branchId);
+    if (localBranch) Object.assign(localBranch, persistedBranch.data());
+    $("#modal-root").innerHTML = "";
+    renderNav();
+    if (activePage === "dashboard" || activePage === "closing" || activePage === "finance") renderPage();
+    toast(`Nama cabang berhasil diubah menjadi ${name}.`, "success");
+  } catch (error) {
+    console.error("Branch rename failed", error);
+    toast(`Nama cabang gagal diubah: ${friendlyError(error)}`, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 function openCreateBranchModal() {
   if (profile?.role !== "superadmin") return;
   const root = $("#modal-root");
-  const hasDefaultBranch = branches.some(item => item.id === DEFAULT_BRANCH_ID);
-  const branchHelp = hasDefaultBranch
-    ? "Buat ruang operasional baru. Akun SPV/Kasir dapat ditempatkan ke cabang ini saat dibuat."
-    : "Cabang pertama akan menjadi cabang utama dan menerima data operasional lama yang sudah ada di KALAP.";
-  root.innerHTML = `<div class="modal-backdrop" data-branch-modal-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="create-branch-title"><div class="modal-head"><div><h2 id="create-branch-title">Tambah cabang</h2><p>${escapeHtml(branchHelp)}</p></div><button type="button" class="modal-close" data-branch-modal-close aria-label="Tutup">×</button></div><form id="create-branch-form"><div class="form-field"><label for="new-branch-name">Nama cabang</label><input id="new-branch-name" name="name" maxlength="80" required placeholder="Contoh: Cabang Medan Baru"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-modal-close>Batal</button><button type="submit" class="btn btn-primary">Simpan cabang</button></div></form></section></div>`;
+  const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+  const isNamingDefaultPlaceholder = defaultBranch
+    && String(defaultBranch.name || "").trim().toLowerCase() === "cabang 1"
+    && defaultBranch.nameCustomized !== true;
+  const branchHelp = isNamingDefaultPlaceholder
+    ? "Cabang 1 masih memakai nama bawaan. Nama yang kamu simpan di sini akan mengganti nama Cabang 1 yang sudah menampung data lama, bukan membuat cabang kedua. Setelah itu, tombol ini digunakan untuk menambah cabang berikutnya."
+    : defaultBranch
+      ? "Buat ruang operasional baru. Akun SPV/Kasir dapat ditempatkan ke cabang ini saat dibuat. Nama cabang yang sudah ada dapat diubah melalui tombol Ubah pada daftar cabang."
+      : "Cabang pertama akan menjadi cabang utama dan menerima data operasional lama yang sudah ada di KALAP.";
+  const modalTitle = isNamingDefaultPlaceholder ? "Tetapkan nama cabang pertama" : "Tambah cabang";
+  const submitLabel = isNamingDefaultPlaceholder ? "Simpan nama cabang" : "Simpan cabang";
+  root.innerHTML = `<div class="modal-backdrop" data-branch-modal-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="create-branch-title"><div class="modal-head"><div><h2 id="create-branch-title">${modalTitle}</h2><p>${escapeHtml(branchHelp)}</p></div><button type="button" class="modal-close" data-branch-modal-close aria-label="Tutup">×</button></div><form id="create-branch-form"><div class="form-field"><label for="new-branch-name">Nama cabang</label><input id="new-branch-name" name="name" maxlength="80" required placeholder="Contoh: Cabang Medan Baru"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-modal-close>Batal</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></section></div>`;
   root.querySelectorAll("[data-branch-modal-close], [data-branch-modal-backdrop]").forEach(element => element.addEventListener("click", event => {
     if (event.target === element || element.matches("[data-branch-modal-close]")) root.innerHTML = "";
   }));
@@ -4567,8 +4717,32 @@ async function createBranchSubmit(event) {
     // Gunakan data server agar cabang pertama hanya ditetapkan satu kali.
     const existingSnap = await getDocsFromServer(firestoreQuery(collection(db, "branches"), limit(200)));
     const existingRows = existingSnap.docs.map(item => ({ id: item.id, ...item.data() }));
-    if (existingRows.some(item => String(item.name || "").trim().toLowerCase() === name.toLowerCase())) {
+    const defaultBranchRow = existingRows.find(item => item.id === DEFAULT_BRANCH_ID);
+    const isNamingDefaultPlaceholder = defaultBranchRow
+      && String(defaultBranchRow.name || "").trim().toLowerCase() === "cabang 1"
+      && defaultBranchRow.nameCustomized !== true;
+    if (existingRows.some(item => item.id !== (isNamingDefaultPlaceholder ? DEFAULT_BRANCH_ID : "")
+      && String(item.name || "").trim().toLowerCase() === name.toLowerCase())) {
       throw new Error("Nama cabang tersebut sudah digunakan.");
+    }
+    if (isNamingDefaultPlaceholder) {
+      await updateDoc(firestoreDoc(db, "branches", DEFAULT_BRANCH_ID), {
+        name,
+        nameCustomized: true,
+        updatedAt: serverTimestamp(),
+        updatedBy: profile.uid
+      });
+      const persistedDefault = await getDocFromServer(firestoreDoc(db, "branches", DEFAULT_BRANCH_ID));
+      if (!persistedDefault.exists() || String(persistedDefault.data()?.name || "").trim() !== name) {
+        throw new Error("Firebase belum mengonfirmasi nama Cabang 1 yang baru. Coba muat ulang lalu simpan kembali.");
+      }
+      const localDefault = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+      if (localDefault) Object.assign(localDefault, persistedDefault.data());
+      $("#modal-root").innerHTML = "";
+      renderNav();
+      renderPage();
+      toast(`Nama cabang utama berhasil disimpan: ${name}. Data lama tetap berada di cabang ini.`, "success");
+      return;
     }
     const hasDefaultBranch = existingRows.some(item => item.id === DEFAULT_BRANCH_ID);
     const isDefault = !hasDefaultBranch;
@@ -4581,6 +4755,7 @@ async function createBranchSubmit(event) {
       active: true,
       isDefault,
       legacyDataMigrated: isDefault ? false : true,
+      nameCustomized: true,
       createdAt: serverTimestamp(),
       createdBy: profile.uid,
       updatedAt: serverTimestamp(),
@@ -4853,6 +5028,7 @@ function stopPageSubscriptions() {
   if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
   partnerManagementTodayDateKey = "";
   if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
+  if (dailyClosingHistoryUnsubscriber) { try { dailyClosingHistoryUnsubscriber(); } catch (_) {} dailyClosingHistoryUnsubscriber = null; }
   if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
   if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
   menusLoaded = false;
@@ -4998,13 +5174,23 @@ function subscribeUsersForPage() {
 }
 function subscribeDailyClosingHistory() {
   if (!["superadmin", "spv"].includes(profile?.role)) return;
-  pageScopedUnsubscribers.push(onSnapshot(branchQuery("dailyClosings", orderBy("closedAt", "desc"), limit(120)), snap => {
+  if (dailyClosingHistoryUnsubscriber) {
+    try { dailyClosingHistoryUnsubscriber(); } catch (_) {}
+    dailyClosingHistoryUnsubscriber = null;
+  }
+  const isCentralSuperadmin = profile?.role === "superadmin" && !selectedBranchId;
+  // Dashboard pusat hanya perlu status pada tanggal terpilih untuk semua cabang.
+  // Ini lebih ringan daripada membaca 120 header historis dari seluruh cabang.
+  const closingQuery = isCentralSuperadmin
+    ? firestoreQuery(collection(db, "dailyClosings"), where("dateKey", "==", selectedClosingDateKey), limit(200))
+    : branchQuery("dailyClosings", orderBy("closedAt", "desc"), limit(120));
+  dailyClosingHistoryUnsubscriber = onSnapshot(closingQuery, snap => {
     store.dailyClosings = snap.docs.map(item => ({ id: item.id, ...item.data() }));
     // Tanggal pilihan tetap mengikuti tanggal Jakarta hari ini saat halaman dibuka.
     // Jangan otomatis menggantinya dengan closing terakhir dari hari sebelumnya.
-    if (!closingSummariesUnsubscriber) subscribeClosingSummaries(selectedClosingDateKey);
+    if (!isCentralSuperadmin && !closingSummariesUnsubscriber) subscribeClosingSummaries(selectedClosingDateKey);
     renderIfPage("closing", "dashboard");
-  }, onDataError));
+  }, onDataError);
 }
 
 function startPageSubscriptions(page) {
@@ -5631,9 +5817,11 @@ function subscribeFinanceRange(
 
   store.financeTransactions = [];
   store.financeManualRevenue = [];
+  store.financePartnerSales = [];
   financeManualRevenueLoading = true;
   const transactionBuckets = new Map();
   const manualRevenueBuckets = new Map();
+  const partnerSalesBuckets = new Map();
   const publishTransactions = () => {
     const unique = new Map();
     transactionBuckets.forEach(rows => rows.forEach(row => unique.set(row.id, row)));
@@ -5647,6 +5835,13 @@ function subscribeFinanceRange(
       String(b.dateKey || "").localeCompare(String(a.dateKey || ""))
       || (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
     if (manualRevenueBuckets.size === ranges.length) financeManualRevenueLoading = false;
+    renderIfPage("finance");
+  };
+  const publishPartnerSales = () => {
+    const unique = new Map();
+    partnerSalesBuckets.forEach(rows => rows.forEach(row => unique.set(row.id, row)));
+    store.financePartnerSales = [...unique.values()].sort((a, b) =>
+      (asDate(b.createdAt)?.getTime() || 0) - (asDate(a.createdAt)?.getTime() || 0));
     renderIfPage("finance");
   };
 
@@ -5671,6 +5866,18 @@ function subscribeFinanceRange(
       if (manualRevenueBuckets.size === ranges.length) financeManualRevenueLoading = false;
       onDataError(error);
       renderIfPage("finance");
+    }));
+
+    const partnerSalesQuery = branchQuery("partnerSales",
+      where("createdAt", ">=", startTs), where("createdAt", "<", endTs),
+      orderBy("createdAt", "asc"), limit(10000));
+    financeUnsubscribers.push(onSnapshot(partnerSalesQuery, snap => {
+      partnerSalesBuckets.set(index, snap.docs.map(item => ({ id: item.id, ...item.data() })));
+      publishPartnerSales();
+    }, error => {
+      partnerSalesBuckets.set(index, []);
+      onDataError(error);
+      publishPartnerSales();
     }));
   });
 }
@@ -5904,9 +6111,12 @@ function onDataError(error) {
   if (key === lastDataErrorKey && now - lastDataErrorAt < 8000) return;
   lastDataErrorKey = key;
   lastDataErrorAt = now;
-  if (error?.code === "permission-denied") toast("Firebase menolak akses data ini. Periksa role akun dan Firestore Rules.", "error");
-  else if (error?.code === "failed-precondition") toast("Query Firestore gagal. Versi ini menggunakan query satu-field; periksa Rules dan pastikan index konfigurasi terbaru telah digunakan.", "error");
-  else toast(friendlyError(error), "error");
+  if (error?.code === "permission-denied") toast("Firebase menolak query data ini. Pastikan profil akun active, branchId SPV sesuai cabang yang dibuka, dan Firestore Rules versi terbaru sudah di-deploy.", "error");
+  else if (error?.code === "failed-precondition") {
+    const detail = String(error?.message || "").trim();
+    console.error("Firestore failed-precondition detail:", detail);
+    toast(`Query Firestore belum dapat dijalankan. Deploy konfigurasi indeks dengan firebase deploy --only firestore:indexes, lalu tunggu indeks berstatus Enabled.${detail ? ` Detail: ${detail.slice(0, 180)}` : ""}`, "error");
+  } else toast(friendlyError(error), "error");
 }
 function renderIfPage(...pages) { if (pages.includes(activePage)) renderPage(); }
 
@@ -5950,7 +6160,7 @@ function navItems() {
 }
 function renderBranchNavMenu() {
   const selected = selectedBranch();
-  const rows = branches.map(branch => `<button type="button" class="branch-nav-option ${branch.id === selectedBranchId ? "active" : ""}" data-branch-select="${escapeHtml(branch.id)}"><span class="branch-option-dot"></span><span>${escapeHtml(branch.name || "Cabang tanpa nama")}</span>${branch.id === selectedBranchId ? '<span class="branch-option-check">✓</span>' : ""}</button>`).join("");
+  const rows = branches.map(branch => `<div class="branch-nav-row"><button type="button" class="branch-nav-option ${branch.id === selectedBranchId ? "active" : ""}" data-branch-select="${escapeHtml(branch.id)}"><span class="branch-option-dot"></span><span>${escapeHtml(branch.name || "Cabang tanpa nama")}</span>${branch.id === selectedBranchId ? '<span class="branch-option-check">✓</span>' : ""}</button><button type="button" class="branch-nav-rename" data-branch-rename="${escapeHtml(branch.id)}" title="Ubah nama ${escapeHtml(branch.name || "cabang")}" aria-label="Ubah nama cabang ${escapeHtml(branch.name || "")}">Ubah</button></div>`).join("");
   return `<div class="branch-nav-wrap"><button type="button" class="nav-link branch-nav-toggle ${selectedBranchId ? "active" : ""}" data-branch-menu-toggle aria-expanded="${branchMenuExpanded ? "true" : "false"}"><span class="nav-icon">⌂</span><span class="nav-link-label">Cabang${selected ? ` · ${escapeHtml(selected.name || "")}` : ""}</span><span class="branch-chevron">${branchMenuExpanded ? "⌃" : "⌄"}</span></button><div class="branch-nav-list ${branchMenuExpanded ? "" : "hidden"}">${rows || '<div class="branch-nav-empty">Belum ada cabang.</div>'}<button type="button" class="branch-nav-create" data-create-branch><span>＋</span> Tambah Cabang</button></div></div>`;
 }
 function updateRequestNavBadge() {
@@ -6005,6 +6215,10 @@ function renderNav() {
     : `<button class="nav-link ${activePage === item.id ? "active" : ""}" data-nav="${item.id}"${Number(item.badge || 0) > 0 ? ` aria-label="${item.id === "labels" ? `Cetak label, ${integer(item.badge)} pengajuan stiker menunggu dicetak` : `${escapeHtml(item.label)}, ${integer(item.badge)} menu menunggu keputusan`}"` : ""}><span class="nav-icon">${item.icon}</span><span class="nav-link-label">${item.label}</span>${Number(item.badge || 0) > 0 ? `<span class="nav-badge" data-nav-badge="${item.id}">${Number(item.badge) > 99 ? "99+" : integer(item.badge)}</span>` : ""}</button>`).join("");
   root.querySelector("[data-branch-menu-toggle]")?.addEventListener("click", () => { branchMenuExpanded = !branchMenuExpanded; renderNav(); });
   root.querySelectorAll("[data-branch-select]").forEach(button => button.addEventListener("click", () => switchAdminBranch(button.dataset.branchSelect)));
+  root.querySelectorAll("[data-branch-rename]").forEach(button => button.addEventListener("click", event => {
+    event.stopPropagation();
+    openRenameBranchModal(button.dataset.branchRename);
+  }));
   root.querySelector("[data-create-branch]")?.addEventListener("click", openCreateBranchModal);
   root.querySelector("[data-central-dashboard]")?.addEventListener("click", () => switchAdminBranch(null));
 }
@@ -6394,52 +6608,119 @@ function mountDashboardCharts() {
   const line = new Chart(salesCanvas, { type: "line", data: { labels, datasets: lineDatasets }, options: common });
   chartInstances.push(line);
 
-  const revenueCanvas = $("#dashboard-revenue-chart");
+  const revenueCanvas = isFinanceChart ? $("#finance-branch-chart") : $("#dashboard-revenue-chart");
   if (revenueCanvas && profile?.role === "superadmin") {
     if (isFinanceChart) {
-      const revenueTotal = sumBy(rangeTransactions, "total") + sumBy(rangeManualRevenue, "omzet");
-      const allocation = summarizeRevenueAllocation(rangeTransactions);
-      const kalapProfit = allocation.partnerCommission + sumBy(rangeManualRevenue, "kalapProfit");
-      const partnerShareTotal = allocation.partnerShare + sumBy(rangeManualRevenue, "partnerTransfer");
-      const centerText = {
-        id: "kalap-revenue-center-text",
+      const branchRows = branches.length ? branches : [{ id: DEFAULT_BRANCH_ID, name: "Cabang 1" }];
+      const visibleBranchRows = selectedBranchId ? branchRows.filter(branch => branch.id === selectedBranchId) : branchRows;
+      const branchMetricTotals = new Map(visibleBranchRows.map(branch => [branch.id, 0]));
+      const transactionsByBranch = new Map();
+      for (const tx of rangeTransactions) {
+        const branchId = String(tx.branchId || DEFAULT_BRANCH_ID);
+        if (!transactionsByBranch.has(branchId)) transactionsByBranch.set(branchId, []);
+        transactionsByBranch.get(branchId).push(tx);
+        if (financeBranchChartMetric === "omzet") {
+          branchMetricTotals.set(branchId, (branchMetricTotals.get(branchId) || 0) + Number(tx.total || 0));
+        }
+      }
+      for (const row of rangeManualRevenue) {
+        const branchId = String(row.branchId || DEFAULT_BRANCH_ID);
+        const value = financeBranchChartMetric === "profit" ? Number(row.kalapProfit || 0) : Number(row.omzet || 0);
+        branchMetricTotals.set(branchId, (branchMetricTotals.get(branchId) || 0) + value);
+      }
+      if (financeBranchChartMetric === "profit") {
+        for (const [branchId, branchTransactions] of transactionsByBranch.entries()) {
+          const allocation = summarizeRevenueAllocation(branchTransactions);
+          branchMetricTotals.set(branchId, (branchMetricTotals.get(branchId) || 0) + allocation.partnerCommission);
+        }
+      }
+      const metricRows = [...branchMetricTotals.entries()];
+      const metricTotal = metricRows.reduce((sum, [, amount]) => sum + amount, 0);
+      const metricLabels = metricRows.map(([branchId]) => branchRows.find(branch => branch.id === branchId)?.name || branchId);
+      const metricColors = metricRows.map(([branchId], index) => {
+        const branchIndex = branchRows.findIndex(branch => branch.id === branchId);
+        return BRANCH_COLORS[(branchIndex >= 0 ? branchIndex : index) % BRANCH_COLORS.length];
+      });
+      const branchCenterText = {
+        id: "kalap-finance-branch-center-text",
         afterDraw(chart) {
           const area = chart.chartArea;
           if (!area) return;
+          const ctx = chart.ctx;
           const x = (area.left + area.right) / 2;
           const y = (area.top + area.bottom) / 2;
-          const ctx = chart.ctx;
           ctx.save();
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#8A8178";
           ctx.font = "600 8px DM Sans";
-          ctx.fillText("OMZET PERIODE", x, y - 27);
+          ctx.fillText(financeBranchChartMetric === "profit" ? "TOTAL PROFIT" : "TOTAL OMZET", x, y - 9);
           ctx.fillStyle = "#202521";
           ctx.font = "800 12px Plus Jakarta Sans";
-          ctx.fillText(money(revenueTotal), x, y - 11);
-          ctx.fillStyle = "#8A8178";
-          ctx.font = "600 8px DM Sans";
-          ctx.fillText("KEUNTUNGAN KALAP", x, y + 10);
-          ctx.fillStyle = "#202521";
-          ctx.font = "800 11px Plus Jakarta Sans";
-          ctx.fillText(money(kalapProfit), x, y + 26);
+          ctx.fillText(money(metricTotal), x, y + 10);
           ctx.restore();
         }
       };
-      const doughnut = new Chart(revenueCanvas, {
+      chartInstances.push(new Chart(revenueCanvas, {
         type: "doughnut",
-        data: { labels: ["Keuntungan KALAP", "Bagian mitra"], datasets: [{ data: [kalapProfit, partnerShareTotal], backgroundColor: ["#E00000", "#FFA97B"], borderColor: "#FFFFFF", borderWidth: 3, hoverOffset: 6 }] },
-        options: {
-          responsive: true, maintainAspectRatio: false, cutout: "68%",
-          plugins: {
+        data: { labels: metricLabels, datasets: [{ data: metricRows.map(([, amount]) => amount), backgroundColor: metricColors, borderColor: "#FFFFFF", borderWidth: 3, hoverOffset: 6 }] },
+        options: { responsive: true, maintainAspectRatio: false, cutout: "68%", plugins: {
+          legend: { display: true, position: "bottom", labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, color: "#78685b", font: { size: 10 } } },
+          tooltip: { callbacks: { label: context => `${context.label}: ${money(context.raw)}` } }
+        } },
+        plugins: [branchCenterText]
+      }));
+
+      const transferCanvas = $("#finance-partner-transfer-chart");
+      if (transferCanvas) {
+        const transferTotals = new Map(visibleBranchRows.map(branch => [branch.id, 0]));
+        const transferRows = store.financePartnerSales.filter(row => row.status !== "cancelled"
+          && partnerSaleBusinessDate(row) >= rangeFrom && partnerSaleBusinessDate(row) <= rangeTo);
+        for (const row of transferRows) {
+          const branchId = String(row.branchId || DEFAULT_BRANCH_ID);
+          transferTotals.set(branchId, (transferTotals.get(branchId) || 0) + partnerNetAmount(row));
+        }
+        for (const row of rangeManualRevenue) {
+          const branchId = String(row.branchId || DEFAULT_BRANCH_ID);
+          transferTotals.set(branchId, (transferTotals.get(branchId) || 0) + Number(row.partnerTransfer || 0));
+        }
+        const transferRowsByBranch = [...transferTotals.entries()];
+        const transferTotal = transferRowsByBranch.reduce((sum, [, amount]) => sum + amount, 0);
+        const transferLabels = transferRowsByBranch.map(([branchId]) => branchRows.find(branch => branch.id === branchId)?.name || branchId);
+        const transferColors = transferRowsByBranch.map(([branchId], index) => {
+          const branchIndex = branchRows.findIndex(branch => branch.id === branchId);
+          return BRANCH_COLORS[(branchIndex >= 0 ? branchIndex : index) % BRANCH_COLORS.length];
+        });
+        const transferCenterText = {
+          id: "kalap-finance-transfer-center-text",
+          afterDraw(chart) {
+            const area = chart.chartArea;
+            if (!area) return;
+            const ctx = chart.ctx;
+            const x = (area.left + area.right) / 2;
+            const y = (area.top + area.bottom) / 2;
+            ctx.save();
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#8A8178";
+            ctx.font = "600 8px DM Sans";
+            ctx.fillText("TOTAL TRANSFER MITRA", x, y - 9);
+            ctx.fillStyle = "#202521";
+            ctx.font = "800 12px Plus Jakarta Sans";
+            ctx.fillText(money(transferTotal), x, y + 10);
+            ctx.restore();
+          }
+        };
+        chartInstances.push(new Chart(transferCanvas, {
+          type: "doughnut",
+          data: { labels: transferLabels, datasets: [{ data: transferRowsByBranch.map(([, amount]) => amount), backgroundColor: transferColors, borderColor: "#FFFFFF", borderWidth: 3, hoverOffset: 6 }] },
+          options: { responsive: true, maintainAspectRatio: false, cutout: "68%", plugins: {
             legend: { display: true, position: "bottom", labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, color: "#78685b", font: { size: 10 } } },
             tooltip: { callbacks: { label: context => `${context.label}: ${money(context.raw)}` } }
-          }
-        },
-        plugins: [centerText]
-      });
-      chartInstances.push(doughnut);
+          } },
+          plugins: [transferCenterText]
+        }));
+      }
     } else {
     const branchRows = branches.length ? branches : [{ id: DEFAULT_BRANCH_ID, name: "Cabang 1" }];
     const donutBranchRows = selectedBranchId ? branchRows.filter(branch => branch.id === selectedBranchId) : branchRows;
@@ -7051,14 +7332,77 @@ function renderFinancePage() {
       ${statCard("Menu terjual", integer(menuKeys.size), "▤", "Jumlah jenis menu dari transaksi POS")}
     </section>
     <section class="panel" style="margin-bottom:15px">${panelHeader("Grafik penjualan", `Omzet harian pada ${chartDateText}`, financeChartRangeControls())}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div></section>
-    <section class="panel" style="margin-bottom:15px">${panelHeader("Omzet dan keuntungan KALAP", `Periode ${chartDateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="dashboard-revenue-chart"></canvas></div><div class="helper-text">Kedua grafik mengikuti satu rentang tanggal grafik di atas, terpisah dari filter informasi keuangan. Grafik menggabungkan transaksi POS dan pencatatan omzet manual. Nilai transfer mitra serta keuntungan KALAP dari input manual masuk ke masing-masing bagian.</div></section>
+    <section class="content-grid" style="margin-bottom:15px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">
+      <section class="panel">${panelHeader(profile?.role === "superadmin" && !selectedBranchId ? "Kinerja per cabang" : `Kinerja ${selectedBranch()?.name || "cabang"}`, `Periode ${chartDateText}`, `<label class="finance-metric-picker"><span>Hitung berdasarkan</span><select id="finance-branch-chart-mode"><option value="omzet" ${financeBranchChartMetric === "omzet" ? "selected" : ""}>Omzet</option><option value="profit" ${financeBranchChartMetric === "profit" ? "selected" : ""}>Profit</option></select></label>`)}<div class="chart-wrap chart-wrap-donut"><canvas id="finance-branch-chart"></canvas></div><div class="helper-text">Setiap irisan menunjukkan ${financeBranchChartMetric === "profit" ? "profit KALAP" : "omzet"} ${profile?.role === "superadmin" && !selectedBranchId ? "masing-masing cabang" : "cabang terpilih"}. Filter tanggal grafik berlaku untuk panel ini.</div></section>
+      <section class="panel">${panelHeader(profile?.role === "superadmin" && !selectedBranchId ? "Transfer mitra seluruh cabang" : `Transfer mitra · ${selectedBranch()?.name || "cabang"}`, `Periode ${chartDateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="finance-partner-transfer-chart"></canvas></div><div class="helper-text">Irisan menunjukkan nilai bersih penjualan Mitra yang menjadi hak transfer${profile?.role === "superadmin" && !selectedBranchId ? " per cabang" : " pada cabang terpilih"}. Angka di tengah adalah total nilai transfer pada rentang tanggal grafik.</div></section>
+    </section>
     ${renderManualRevenueSection(fromKey, toKey)}
     ${renderMonthlyBookSection()}`;
 }
+function renderCentralClosingPage() {
+  const dateKey = selectedClosingDateKey || jakartaDateKey(new Date());
+  const today = jakartaDateKey(new Date());
+  const isFuture = dateKey > today;
+  const dateLabel = formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" });
+  const branchRows = branches.map(branch => {
+    const closingId = branchClosingId(dateKey, branch.id);
+    const header = store.dailyClosings.find(row => row.id === closingId
+      || (String(row.branchId || "") === branch.id && String(row.dateKey || "") === dateKey));
+    return { branch, header, status: String(header?.status || "open") };
+  });
+  const closedCount = branchRows.filter(row => row.status === "closed").length;
+  const processingCount = branchRows.filter(row => ["closing", "reopening"].includes(row.status)).length;
+  const pendingCount = branchRows.filter(row => !["closed", "closing", "reopening"].includes(row.status)).length;
+  const salesTotal = branchRows.reduce((sum, row) => sum + (row.status === "closed" ? Number(row.header?.salesTotal || 0) : 0), 0);
+  const transactionCount = branchRows.reduce((sum, row) => sum + (row.status === "closed" ? Number(row.header?.transactionCount || 0) : 0), 0);
+  const action = isFuture
+    ? '<span class="status neutral">Tanggal yang akan datang belum dapat di-closing</span>'
+    : pendingCount > 0
+      ? `<button class="btn btn-primary" id="close-day-btn">Tutup cabang yang belum closing (${integer(pendingCount)})</button>`
+      : processingCount > 0
+        ? `<span class="status pending">Semua cabang sudah closing atau sedang diproses</span>`
+        : '<span class="status success">Semua cabang sudah closing</span>';
+  const statusLabel = status => status === "closed"
+    ? '<span class="status success">Sudah closing</span>'
+    : status === "closing"
+      ? '<span class="status pending">Sedang diproses</span>'
+      : status === "reopening"
+        ? '<span class="status pending">Sedang dibuka ulang</span>'
+        : status === "reopened"
+          ? '<span class="status neutral">Dibuka kembali</span>'
+          : '<span class="status neutral">Belum closing</span>';
+  const rows = branchRows.map(({ branch, header, status }) => `<tr>
+    <td><strong>${escapeHtml(branch.name || "Cabang tanpa nama")}</strong></td>
+    <td>${statusLabel(status)}</td>
+    <td>${status === "closed" ? `${escapeHtml(header?.closedByName || "—")}<div class="account-log-time">${formatTime(header?.closedAt)}</div>` : "—"}</td>
+    <td>${status === "closed" ? money(header?.salesTotal || 0) : "—"}</td>
+    <td>${status === "closed" ? integer(header?.transactionCount || 0) : "—"}</td>
+    <td><button type="button" class="action-link" data-open-closing-branch="${escapeHtml(branch.id)}">Buka cabang</button></td>
+  </tr>`).join("");
+  const allClosed = branchRows.length > 0 && pendingCount === 0 && processingCount === 0;
+  return `${pageHeading("Closing seluruh cabang", `Pantau closing ${dateLabel}. Superadmin hanya akan menutup cabang yang belum selesai; cabang yang sudah ditutup oleh SPV dilewati otomatis.`, `<input type="date" id="closing-date-select" max="${today}" value="${dateKey}" aria-label="Pilih tanggal closing">${action}`)}
+    <section class="stats-grid">
+      ${statCard("Jumlah cabang", integer(branchRows.length), "⌂", "Cabang aktif yang dipantau")}
+      ${statCard("Sudah closing", integer(closedCount), "✓", "Closing oleh SPV atau Superadmin")}
+      ${statCard("Belum closing", integer(pendingCount), "◷", "Cabang yang masih perlu ditutup")}
+      ${statCard("Omzet cabang selesai", money(salesTotal), "↗", `${integer(transactionCount)} transaksi dari cabang yang sudah closing`)}
+    </section>
+    <section class="panel">
+      ${panelHeader("Status closing per cabang", allClosed ? "Semua cabang aktif sudah menyelesaikan closing tanggal ini." : "Cabang yang sudah closing tidak akan diproses ulang saat Superadmin menjalankan closing pusat.")}
+      <div class="table-wrap"><table><thead><tr><th>Cabang</th><th>Status</th><th>Ditutup oleh</th><th>Omzet</th><th>Transaksi</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="table-empty">Belum ada cabang yang dibuat.</td></tr>'}</tbody></table></div>
+      <div class="helper-text">Superadmin tetap dapat membuka halaman closing tiap cabang untuk melihat detail, membatalkan closing, atau melakukan penutupan satu cabang secara terpisah.</div>
+    </section>`;
+}
+
 function renderClosingPage() {
-  const closedDays=store.dailyClosings.filter(row=>row.status==="closed");
+  if (profile?.role === "superadmin" && !selectedBranchId) return renderCentralClosingPage();
+  const activeClosingBranchId = effectiveBranchId();
+  const closedDays=store.dailyClosings.filter(row=>row.status==="closed")
+    .sort((a, b) => String(b.dateKey || b.id || "").localeCompare(String(a.dateKey || a.id || "")));
   const today=jakartaDateKey(new Date());
-  const selectedHeader=store.dailyClosings.find(row=>row.id===selectedClosingDateKey);
+  const selectedHeader=store.dailyClosings.find(row => row.id === branchClosingId(selectedClosingDateKey, activeClosingBranchId)
+    || (String(row.dateKey || "") === selectedClosingDateKey
+      && (!activeClosingBranchId || String(row.branchId || activeClosingBranchId) === activeClosingBranchId)));
   const selectedStatus=String(selectedHeader?.status || "");
   const selectedDateIsToday=selectedClosingDateKey===today;
   const selectedDateIsHistorical=selectedClosingDateKey<today;
@@ -7068,7 +7412,7 @@ function renderClosingPage() {
     || (selectedDateIsHistorical && profile?.role === "superadmin")
   );
   const canCancelSelectedClosing = profile?.role === "superadmin" && ["closed", "reopening"].includes(selectedStatus);
-  const historyFiltered=closedDays.filter(row=>{const q=closingHistorySearchQuery.trim().toLowerCase();return !q||[row.id,row.closedByName].some(value=>String(value||"").toLowerCase().includes(q));});
+  const historyFiltered=closedDays.filter(row=>{const q=closingHistorySearchQuery.trim().toLowerCase();return !q||[row.dateKey || row.id,row.closedByName].some(value=>String(value||"").toLowerCase().includes(q));});
   const historyPages=Math.max(1,Math.ceil(historyFiltered.length/closingPageSize));closingHistoryPage=Math.min(closingHistoryPage,historyPages);
   const historyRows=historyFiltered.slice((closingHistoryPage-1)*closingPageSize,closingHistoryPage*closingPageSize);
   const summaries=store.closingSummaries.filter(row=>row.status === "closed").filter(row=>{const q=closingSearchQuery.trim().toLowerCase();return !q||[row.partnerName,row.disposition,...(row.items||[]).map(item=>item.menuName)].some(value=>String(value||"").toLowerCase().includes(q));});
@@ -7098,7 +7442,7 @@ function renderClosingPage() {
     </section>
     <section class="panel" style="margin-bottom:15px">${panelHeader("Riwayat closing",`${integer(closedDays.length)} hari tersimpan`)}
       <div class="table-toolbar"><input id="closing-history-search" type="search" placeholder="Cari tanggal atau nama petugas..." value="${escapeHtml(closingHistorySearchQuery||"")}"></div>
-      <div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Ditutup oleh</th><th>Transaksi</th><th>Penjualan</th><th>Sisa stok</th><th>Aksi</th></tr></thead><tbody>${historyRows.map(row=>`<tr><td><strong>${formatDate(dateFromKey(row.id),{day:"numeric",month:"short",year:"numeric"})}</strong></td><td>${escapeHtml(row.closedByName||"—")}</td><td>${integer(row.transactionCount||0)}</td><td>${money(row.salesTotal||0)}</td><td>${integer(row.totalRemaining||0)} unit</td><td><button class="action-link" data-view-closing="${row.id}">Detail</button></td></tr>`).join("")||`<tr><td colspan="6" class="table-empty">Belum ada riwayat closing.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Ditutup oleh</th><th>Transaksi</th><th>Penjualan</th><th>Sisa stok</th><th>Aksi</th></tr></thead><tbody>${historyRows.map(row=>{const rowDateKey=String(row.dateKey || row.id || "").slice(-10);return `<tr><td><strong>${formatDate(dateFromKey(rowDateKey),{day:"numeric",month:"short",year:"numeric"})}</strong></td><td>${escapeHtml(row.closedByName||"—")}</td><td>${integer(row.transactionCount||0)}</td><td>${money(row.salesTotal||0)}</td><td>${integer(row.totalRemaining||0)} unit</td><td><button class="action-link" data-view-closing="${rowDateKey}">Detail</button></td></tr>`;}).join("")||`<tr><td colspan="6" class="table-empty">Belum ada riwayat closing.</td></tr>`}</tbody></table></div>
       <div class="pagination-row"><span class="helper-text">${closingHistoryPage}/${historyPages}</span><div class="page-buttons"><button type="button" data-closing-history-page="prev" aria-label="Sebelumnya" title="Sebelumnya" ${closingHistoryPage<=1?"disabled":""}>‹</button><span class="page-current">${closingHistoryPage}/${historyPages}</span><button type="button" data-closing-history-page="next" aria-label="Berikutnya" title="Berikutnya" ${closingHistoryPage>=historyPages?"disabled":""}>›</button></div></div>
     </section>
     <section class="panel">${panelHeader(`Detail closing · ${selectedDateText}`,selectedHeader?`Ditutup oleh ${escapeHtml(selectedHeader.closedByName||"tim KALAP")} · ${formatTime(selectedHeader.closedAt)}`:"Belum ada snapshot closing untuk tanggal ini.")}
@@ -7633,6 +7977,12 @@ function attachPageEvents() {
       renderPage();
     } catch (error) { toast(error.message, "error"); }
   });
+  $("#finance-branch-chart-mode")?.addEventListener("change", event => {
+    const value = event.target.value === "profit" ? "profit" : "omzet";
+    if (financeBranchChartMetric === value) return;
+    financeBranchChartMetric = value;
+    renderPage();
+  });
   $("#apply-finance-chart-range")?.addEventListener("click", () => {
     const from = $("#finance-chart-from")?.value || "";
     const to = $("#finance-chart-to")?.value || "";
@@ -7788,6 +8138,7 @@ function attachPageEvents() {
   $$('[data-closing-summary-page]').forEach(button => button.addEventListener("click", () => { closingSummaryPage += button.dataset.closingSummaryPage === "next" ? 1 : -1; renderPage(); }));
   $$('[data-view-closing]').forEach(button => button.addEventListener("click", () => setClosingDate(button.dataset.viewClosing)));
   $("#close-day-btn")?.addEventListener("click", event => closeBusinessDay(event.currentTarget));
+  $$('[data-open-closing-branch]').forEach(button => button.addEventListener("click", () => switchAdminBranch(button.dataset.openClosingBranch)));
   $("#reopen-day-btn")?.addEventListener("click", event => reopenBusinessDay(event.currentTarget));
   $("#closing-date-select")?.addEventListener("change", event => setClosingDate(event.target.value));
   $("#closing-history-search")?.addEventListener("input",event=>{closingHistorySearchQuery=event.target.value;closingHistoryPage=1;renderPage();const el=$("#closing-history-search");el?.focus();el?.setSelectionRange(el.value.length,el.value.length);});
@@ -8285,52 +8636,178 @@ async function reopenBusinessDay(button) {
 
 async function closeBusinessDay(button) {
   requireRole("superadmin", "spv");
+  if (profile?.role === "superadmin" && !selectedBranchId) return closeAllBranchesBusinessDay(button);
+  return closeBusinessDayForBranch(button, effectiveBranchId(), { confirmed: false, manageBusy: true, notify: true });
+}
+
+async function closeAllBranchesBusinessDay(button) {
+  requireRole("superadmin");
+  const dateKey = selectedClosingDateKey || jakartaDateKey(new Date());
+  const todayKey = jakartaDateKey(new Date());
+  if (dateKey > todayKey) return toast("Tanggal yang akan datang belum dapat di-closing.", "error");
+  let branchList = branches.filter(branch => branch.active !== false);
+  try {
+    const freshBranches = await getDocsFromServer(firestoreQuery(collection(db, "branches"), limit(200)));
+    branchList = freshBranches.docs.map(item => ({ id: item.id, ...item.data() })).filter(item => item.active !== false);
+    branches = branchList;
+  } catch (error) {
+    console.error("Unable to refresh branches before central closing", error);
+    return toast(`Daftar cabang gagal dimuat: ${friendlyError(error)}`, "error");
+  }
+  if (!branchList.length) return toast("Belum ada cabang aktif untuk di-closing.", "error");
+  // Periksa status dalam kelompok kecil agar pusat tidak membuka ratusan read
+  // sekaligus ketika jumlah cabang bertambah.
+  const statusChecks = [];
+  for (let offset = 0; offset < branchList.length; offset += 20) {
+    const slice = branchList.slice(offset, offset + 20);
+    const checked = await Promise.all(slice.map(async branch => {
+      const id = branchClosingId(dateKey, branch.id);
+      try {
+        const snap = await getDocFromServer(firestoreDoc(db, "dailyClosings", id));
+        return { branch, status: snap.exists() ? String(snap.data().status || "open") : "open" };
+      } catch (error) {
+        return { branch, status: "unavailable", error };
+      }
+    }));
+    statusChecks.push(...checked);
+  }
+  const toClose = statusChecks.filter(row => !["closed", "closing", "reopening"].includes(row.status));
+  const alreadyClosed = statusChecks.filter(row => row.status === "closed").length;
+  const inProgress = statusChecks.filter(row => ["closing", "reopening"].includes(row.status)).length;
+  const unavailable = statusChecks.filter(row => row.status === "unavailable");
+  if (unavailable.length) {
+    return toast(`Status ${unavailable.length} cabang belum dapat diperiksa. Tidak ada closing yang dijalankan agar tidak menutup cabang secara keliru.`, "error");
+  }
+  if (!toClose.length) {
+    return toast(alreadyClosed === branchList.length
+      ? `Semua ${branchList.length} cabang sudah closing. Tidak ada proses yang diulang.`
+      : `Tidak ada cabang yang bisa diproses sekarang. ${alreadyClosed} sudah closing dan ${inProgress} sedang diproses.`, "info");
+  }
+  const isHistorical = dateKey < todayKey;
+  const label = formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" });
+  const ok = await kalapConfirm(
+    `Jalankan closing pusat untuk ${toClose.length} dari ${branchList.length} cabang pada ${label}?
+
+${alreadyClosed} cabang yang sudah ditutup oleh SPV/Superadmin akan dilewati. ${inProgress} cabang yang sedang diproses juga dilewati.
+
+${isHistorical ? "Closing historis hanya membuat arsip dan tidak mengubah stok atau transaksi hari berjalan." : "Cabang yang diproses akan dikunci dari transaksi baru dan saldo stok harian Mitra akan ditutup seperti proses closing SPV."}`,
+    { title: "Closing seluruh cabang", confirmText: `Tutup ${toClose.length} cabang`, danger: !isHistorical }
+  );
+  if (!ok) return;
+  setBusy(button, true, "Menutup cabang...");
+  const results = [];
+  try {
+    for (const row of toClose) {
+      const result = await closeBusinessDayForBranch(button, row.branch.id, { confirmed: true, manageBusy: false, notify: false });
+      results.push({ branch: row.branch, result });
+    }
+    const closed = results.filter(row => row.result?.status === "closed").length;
+    const failed = results.filter(row => row.result?.status === "failed");
+    const skipped = results.filter(row => row.result?.status === "skipped").length;
+    const failedNames = failed.map(row => row.branch.name || row.branch.id).slice(0, 4).join(", ");
+    if (failed.length) {
+      toast(`Closing pusat selesai sebagian: ${closed} cabang ditutup, ${alreadyClosed} sudah ditutup sebelumnya, ${inProgress + skipped} dilewati, ${failed.length} gagal${failedNames ? ` (${failedNames})` : ""}. Periksa detail error pada Console.`, "error");
+    } else {
+      toast(`Closing pusat selesai: ${closed} cabang ditutup, ${alreadyClosed} sudah ditutup sebelumnya, ${inProgress + skipped} dilewati.`, "success");
+    }
+    renderPage();
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function closeBusinessDayForBranch(button, branchId, options = {}) {
+  requireRole("superadmin", "spv");
+  const { confirmed = false, manageBusy = true, notify = true } = options;
+  const resolvedBranchId = String(branchId || "").trim();
+  if (!resolvedBranchId) {
+    const error = new Error("Penutupan harus memiliki cabang yang jelas.");
+    if (notify) toast(error.message, "error");
+    return { status: "failed", error };
+  }
   const todayKey = jakartaDateKey(new Date());
   const dateKey = selectedClosingDateKey || todayKey;
   const isHistoricalClosing = dateKey < todayKey;
-  if (dateKey > todayKey) return toast("Tanggal yang akan datang belum dapat di-closing.", "error");
-  if (isHistoricalClosing && profile?.role !== "superadmin") {
-    return toast("Closing untuk tanggal sebelumnya hanya dapat dilakukan Superadmin.", "error");
+  if (dateKey > todayKey) {
+    if (notify) toast("Tanggal yang akan datang belum dapat di-closing.", "error");
+    return { status: "failed", error: new Error("Tanggal yang akan datang belum dapat di-closing.") };
   }
-  const existingDay = store.dailyClosings.find(row => row.id === dateKey || row.id === branchClosingId(dateKey) || row.dateKey === dateKey);
-  if (existingDay?.status === "closed") return toast("Closing tanggal ini sudah selesai.", "error");
-  if (existingDay?.status === "closing") return toast("Closing sedang diproses. Tunggu sampai proses selesai.", "error");
+  if (isHistoricalClosing && profile?.role !== "superadmin") {
+    const error = new Error("Closing untuk tanggal sebelumnya hanya dapat dilakukan Superadmin.");
+    if (notify) toast(error.message, "error");
+    return { status: "failed", error };
+  }
+  const headerId = branchClosingId(dateKey, resolvedBranchId);
+  const headerRef = firestoreDoc(db, "dailyClosings", headerId);
+  try {
+    const existingSnap = await getDocFromServer(headerRef);
+    const existingStatus = existingSnap.exists() ? String(existingSnap.data().status || "open") : "open";
+    if (existingStatus === "closed") {
+      if (notify) toast(`Closing ${dateKey} untuk cabang ini sudah selesai.`, "info");
+      return { status: "skipped", reason: "already-closed" };
+    }
+    if (["closing", "reopening"].includes(existingStatus)) {
+      if (notify) toast(`Closing ${dateKey} untuk cabang ini sedang diproses.`, "info");
+      return { status: "skipped", reason: "in-progress" };
+    }
+  } catch (error) {
+    if (notify) toast(`Status closing cabang gagal diperiksa: ${friendlyError(error)}`, "error");
+    return { status: "failed", error };
+  }
+  const branchName = branches.find(item => item.id === resolvedBranchId)?.name || resolvedBranchId;
   const dateLabel = formatDate(dateFromKey(dateKey), { day: "numeric", month: "long", year: "numeric" });
   const confirmMessage = isHistoricalClosing
-    ? `Buat closing historis untuk ${dateLabel}?\n\nSistem akan merekap transaksi dan pergerakan stok pada tanggal tersebut sebagai arsip. Stok menu dan transaksi hari berjalan TIDAK akan diubah atau di-reset.`
-    : `Tutup penjualan KALAP untuk ${dateLabel}?\n\nSetelah ditutup, kasir tidak dapat membuat transaksi baru untuk tanggal ini. Sisa stok mitra akan dikosongkan menjadi 0; mitra dapat mengirim stok baru pada hari berikutnya. Riwayat sisa stok tetap tersimpan pada ringkasan closing.`;
-  const ok = await kalapConfirm(confirmMessage, {
-    title: isHistoricalClosing ? "Closing tanggal sebelumnya" : "Closing harian",
-    confirmText: isHistoricalClosing ? "Simpan closing historis" : "Tutup hari ini",
-    danger: !isHistoricalClosing
-  });
-  if (!ok) return;
-  setBusy(button, true, isHistoricalClosing ? "Menyimpan closing historis..." : "Menutup hari...");
-  const headerRef = doc(db, "dailyClosings", dateKey);
+    ? `Buat closing historis untuk ${branchName} pada ${dateLabel}?\n\nSistem akan merekap transaksi dan pergerakan stok pada tanggal tersebut sebagai arsip. Stok menu dan transaksi hari berjalan TIDAK akan diubah atau di-reset.`
+    : `Tutup penjualan ${branchName} untuk ${dateLabel}?\n\nSetelah ditutup, kasir tidak dapat membuat transaksi baru untuk tanggal ini. Sisa stok mitra akan dikosongkan menjadi 0; mitra dapat mengirim stok baru pada hari berikutnya. Riwayat sisa stok tetap tersimpan pada ringkasan closing.`;
+  if (!confirmed) {
+    const ok = await kalapConfirm(confirmMessage, {
+      title: isHistoricalClosing ? "Closing tanggal sebelumnya" : "Closing harian",
+      confirmText: isHistoricalClosing ? "Simpan closing historis" : "Tutup hari ini",
+      danger: !isHistoricalClosing
+    });
+    if (!ok) return { status: "cancelled" };
+  }
+  if (manageBusy) setBusy(button, true, isHistoricalClosing ? "Menyimpan closing historis..." : "Menutup hari...");
   try {
-    if (!isHistoricalClosing) await rolloverPartnerStocksForDate(dateKey);
-    await runTransaction(db, async tx => {
+    const startResult = await runTransaction(db, async tx => {
       const current = await tx.get(headerRef);
-      if (current.exists() && ["closing", "closed", "reopening"].includes(current.data().status)) {
-        throw new Error(current.data().status === "closed" ? "Tanggal ini sudah ditutup." : "Proses closing sedang berjalan. Muat ulang beberapa saat lagi.");
-      }
+      const currentStatus = current.exists() ? String(current.data().status || "open") : "open";
+      // Status diperiksa ulang di dalam transaksi agar closing pusat dan SPV
+      // tidak dapat menutup cabang yang sama dua kali secara bersamaan.
+      if (currentStatus === "closed") return "already-closed";
+      if (["closing", "reopening"].includes(currentStatus)) return "in-progress";
       setBranchTransaction(tx, headerRef, {
+        branchId: resolvedBranchId,
         dateKey, status: "closing", startedAt: serverTimestamp(), closedAt: null,
         startedByUid: profile.uid, startedByName: profile.displayName || profile.email || "Staff",
         historicalCloseOnly: isHistoricalClosing,
         createdAt: current.exists() ? current.data().createdAt || serverTimestamp() : serverTimestamp()
       }, { merge: true });
+      return "started";
     });
+    if (startResult !== "started") {
+      if (notify) toast(startResult === "already-closed"
+        ? `Closing ${dateKey} untuk ${branchName} sudah dilakukan oleh pengguna lain; dilewati.`
+        : `Closing ${dateKey} untuk ${branchName} sedang diproses; dilewati.`, "info");
+      return { status: "skipped", reason: startResult };
+    }
+
+    // Hanya proses yang berhasil memperoleh kunci transaksi yang boleh
+    // menyiapkan saldo stok. Ini mencegah SPV dan Superadmin menjalankan
+    // rollover bersamaan untuk cabang/tanggal yang sama.
+    if (!isHistoricalClosing) {
+      await rolloverPartnerStocksForDate(dateKey, resolvedBranchId, { allowOwnClosingLock: true });
+    }
 
     const start = dateFromKey(dateKey);
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
     const startTs = Timestamp.fromDate(start), endTs = Timestamp.fromDate(end);
-    const movementQueries = [branchQuery("stockMovements", where("createdAt", ">=", startTs), where("createdAt", "<", endTs))];
-    if (isHistoricalClosing) movementQueries.push(branchQuery("stockMovements", where("businessDate", "==", dateKey), limit(10000)));
+    const movementQueries = [branchQueryForBranch("stockMovements", resolvedBranchId, where("createdAt", ">=", startTs), where("createdAt", "<", endTs))];
+    if (isHistoricalClosing) movementQueries.push(branchQueryForBranch("stockMovements", resolvedBranchId, where("businessDate", "==", dateKey), limit(10000)));
     const [menusSnap, partnersSnap, txSnap, movementSnaps] = await Promise.all([
-      getDocs(branchQuery("menus")),
+      getDocs(branchQueryForBranch("menus", resolvedBranchId)),
       getDocs(collection(db, "partners")),
-      getDocs(branchQuery("transactions", where("createdAt", ">=", startTs), where("createdAt", "<", endTs))),
+      getDocs(branchQueryForBranch("transactions", resolvedBranchId, where("createdAt", ">=", startTs), where("createdAt", "<", endTs))),
       Promise.all(movementQueries.map(movementQuery => getDocs(movementQuery)))
     ]);
     const menus = menusSnap.docs.map(item => ({ id: item.id, ...item.data() }));
@@ -8399,7 +8876,7 @@ async function closeBusinessDay(button) {
     const totalRemaining = groups.reduce((sum,row)=>sum+row.totalRemaining,0);
     const batch = writeBatch(db);
     for (const group of groups) {
-      const summaryRef = doc(db, "dailyClosings", dateKey, "partnerSummaries", group.partnerId);
+      const summaryRef = firestoreDoc(db, "dailyClosings", headerRef.id, "partnerSummaries", group.partnerId);
       setBranchBatch(batch, summaryRef, {
         dateKey, partnerId: group.partnerId, partnerName: group.partnerName,
         status: "closed", items: group.items, totalRemaining: group.totalRemaining,
@@ -8431,28 +8908,33 @@ async function closeBusinessDay(button) {
     closingSearchQuery = "";
     closingHistoryPage = 1;
     closingSummaryPage = 1;
-    subscribeClosingSummaries(dateKey);
-    toast(isHistoricalClosing
-      ? `Closing historis ${dateKey} berhasil disimpan. Stok dan transaksi hari berjalan tidak diubah.`
-      : `Closing ${dateKey} berhasil. ${integer(transactions.length)} transaksi dan sisa ${integer(totalRemaining)} unit tercatat.`, "success");
-    renderPage();
+    if (!(profile?.role === "superadmin" && !selectedBranchId)) subscribeClosingSummaries(dateKey);
+    if (notify) {
+      toast(isHistoricalClosing
+        ? `Closing historis ${dateKey} untuk ${branchName} berhasil disimpan. Stok dan transaksi hari berjalan tidak diubah.`
+        : `Closing ${dateKey} untuk ${branchName} berhasil. ${integer(transactions.length)} transaksi dan sisa ${integer(totalRemaining)} unit tercatat.`, "success");
+      renderPage();
+    }
+    return { status: "closed", branchId: resolvedBranchId, transactionCount: transactions.length, totalRemaining };
   } catch (error) {
-    console.error("Daily closing failed", error);
+    console.error(`Daily closing failed for ${resolvedBranchId}`, error);
     try {
       const latest = await getDoc(headerRef);
       if (latest.exists() && latest.data().status === "closing") {
         await updateDoc(headerRef, { status: "open", failedAt: serverTimestamp(), failureMessage: String(error?.message || "Closing gagal").slice(0,180) });
       }
     } catch (unlockError) { console.error("Unable to release closing lock", unlockError); }
-    toast(`Closing gagal: ${friendlyError(error)}`, "error");
-  } finally { setBusy(button, false); }
+    if (notify) toast(`Closing ${branchName} gagal: ${friendlyError(error)}`, "error");
+    return { status: "failed", branchId: resolvedBranchId, error };
+  } finally { if (manageBusy) setBusy(button, false); }
 }
 
 function setClosingDate(dateKey) {
   selectedClosingDateKey = dateKey;
   closingSearchQuery = "";
   closingSummaryPage = 1;
-  subscribeClosingSummaries(dateKey);
+  subscribeDailyClosingHistory();
+  if (!(profile?.role === "superadmin" && !selectedBranchId)) subscribeClosingSummaries(dateKey);
   renderPage();
 }
 
@@ -10396,7 +10878,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.3", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.6", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
