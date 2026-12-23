@@ -1,28 +1,29 @@
-# KALAP Management System v2.3.1
+# KALAP Management System v2.3.3
 
-## Revisi v2.3.1 — Perbaikan login Superadmin pusat
+## Revisi v2.3.3 — Cabang dibuat Superadmin, penempatan SPV/Kasir wajib
 
-- Login Superadmin tidak lagi diblokir oleh kegagalan Cloud Function migrasi Cabang 1. Autentikasi dan pemuatan dashboard pusat diselesaikan terlebih dahulu; migrasi berjalan di latar belakang.
-- Dashboard pusat menampilkan status jika migrasi cabang masih berjalan atau gagal, beserta tombol **Coba lagi**. Pesan kegagalan membedakan fungsi yang belum dideploy dari kegagalan internal fungsi.
-- Akun SPV/Kasir tetap memerlukan `branchId` yang valid sebelum dapat masuk, sehingga pembatasan akses cabang tidak dilonggarkan.
-- Cache PWA diperbarui ke v2.3.1 agar browser mengambil alur login yang sudah diperbaiki.
+- Login Superadmin, SPV, dan Kasir tidak menjalankan migrasi otomatis. Superadmin tetap dapat login sebagai akun pusat tanpa harus menunggu inisialisasi cabang.
+- Superadmin membuat cabang melalui **Navbar → Cabang → Tambah Cabang**. Cabang pertama memakai ID tetap `cabang-1` untuk menampung data operasional lama; cabang berikutnya langsung tersimpan sebagai cabang terpisah.
+- Setelah cabang pertama dibuat, aplikasi meminta Cloud Function `initializeBranchData` menghubungkan data operasional lama ke cabang tersebut. Jika gagal, Superadmin dapat mengulanginya dari banner Dashboard pusat. Fungsi tidak membuat cabang sendiri.
+- Migrasi tidak lagi mengubah atau menempatkan akun SPV/Kasir secara otomatis. Akun SPV/Kasir harus dibuat melalui **Akun Pengguna** dengan memilih cabang aktif. Akun tanpa penempatan cabang tidak dapat masuk ke workspace operasional.
+- Firestore Rules mengizinkan SPV/Kasir membaca dokumen cabang yang ditugaskan saja; daftar dan pengelolaan seluruh cabang tetap khusus Superadmin.
+- Alur login, data, dan pengelolaan Mitra tidak diubah pada tahap ini.
+- Cache PWA diperbarui ke v2.3.3.
 
-## Revisi v2.3.0 — Pengelolaan banyak cabang
+## Cakupan sistem multi-cabang yang tetap berlaku dari v2.3.0
 
 - Superadmin menjadi akun pusat tanpa penempatan cabang. Dashboard pusat menggabungkan informasi seluruh cabang.
 - Navbar Superadmin memiliki menu **Cabang** berisi daftar cabang dan tombol **Tambah Cabang**. Memilih cabang membuka workspace operasional cabang tersebut.
 - Pembuatan akun SPV dan Kasir mewajibkan penempatan ke satu cabang. Hak akses operasional mengikuti cabang pada profil akun.
 - Data operasional diberi `branchId`; query, cache browser, transaksi, stok, dan closing dibedakan per cabang. Cabang 1 mempertahankan ID closing lama berdasarkan tanggal agar riwayat sebelumnya tetap cocok. Cabang lain memakai ID closing gabungan cabang dan tanggal.
 - Grafik garis pada Dashboard pusat menampilkan garis berbeda untuk setiap cabang. Grafik lingkaran Dashboard menunjukkan kontribusi omzet setiap cabang dan total omzet gabungan di tengah. Grafik pembagian keuntungan di halaman Keuangan tetap dipertahankan.
-- Cloud Function `initializeBranchData` menyiapkan Cabang 1 dan melakukan migrasi satu kali terhadap data lama serta akun SPV/Kasir lama. Data lama tidak dihapus.
 - Pemisahan akun dan data Mitra belum dilakukan pada tahap ini; alur Mitra tetap seperti sebelumnya.
 
-**Penting:** sebelum rilis, ekspor/cadangkan Firestore. Deploy Cloud Function, indeks, dan Firestore Rules sesuai `MULTI_CABANG_SETUP.md`. Login Superadmin tidak lagi diblokir oleh migrasi; pastikan migrasi Cabang 1 berhasil sebelum akun SPV/Kasir mulai digunakan dan sebelum aturan cabang diberlakukan.
+**Penting:** buat backup/export Firestore sebelum deploy. Ikuti urutan pada `MULTI_CABANG_SETUP.md`. Jangan deploy Rules sebelum file hosting dan Cloud Function baru siap, dan pastikan migrasi Cabang 1 selesai sebelum menguji login SPV/Kasir yang belum memiliki penempatan.
 
 Berkas lengkap dan urutan deploy GitHub Hosting dijelaskan di `MULTI_CABANG_SETUP.md`.
 
 ---
-
 
 ## Revisi v2.2.42 — Loading login, penghapusan Mitra, dan indeks closing
 

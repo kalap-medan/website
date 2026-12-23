@@ -277,14 +277,20 @@ service cloud.firestore {
 
 
     match /branches/{branchId} {
-      allow get, list: if isSuperadmin();
+      // Superadmin pusat dapat melihat seluruh cabang. SPV/Kasir hanya boleh
+      // membaca dokumen cabang yang memang ditetapkan pada profilnya; mereka
+      // tidak dapat membuat daftar atau berpindah ke cabang lain.
+      allow get: if isSuperadmin()
+        || ((isSpv() || isCashier()) && myProfile().get('branchId', '') == branchId);
+      allow list: if isSuperadmin();
       allow create: if isSuperadmin()
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.active == true
-        && request.resource.data.isDefault == false
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdAt == request.time;
+        && request.resource.data.createdAt == request.time
+        && ((branchId == 'cabang-1' && request.resource.data.isDefault == true)
+          || (branchId != 'cabang-1' && request.resource.data.isDefault == false));
       allow update: if isSuperadmin();
       allow delete: if false;
     }

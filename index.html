@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.3.1">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.3.3">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.3.1">
-  <title>KALAP Management System v2.3.1</title>
+  <meta name="application-version" content="2.3.3">
+  <title>KALAP Management System v2.3.3</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1356,7 +1356,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.3.1</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.3.3</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -2064,7 +2064,7 @@ function friendlyError(error) {
   if (code.includes("auth/weak-password")) return "Kata sandi terlalu lemah. Gunakan minimal 8 karakter.";
   if (code.includes("auth/requires-recent-login")) return "Sesi perlu diverifikasi ulang. Keluar lalu login kembali, kemudian coba ganti kata sandi.";
   if (code.includes("auth/too-many-requests")) return "Terlalu banyak percobaan. Coba lagi beberapa saat.";
-  if (code.includes("permission-denied")) return "Firestore menolak salah satu operasi. Ini belum tentu masalah role login; periksa profil users/{UID} (active: true, role: superadmin) dan pastikan Firestore Rules yang aktif sesuai dengan paket aplikasi.";
+  if (code.includes("permission-denied")) return "Akses ditolak oleh Firebase. Pastikan profil users/{UID} tersedia dan active: true, role akun sesuai, serta Firestore Rules yang aktif sesuai dengan paket aplikasi.";
   if (code.includes("failed-precondition")) return error.message || "Tindakan tidak dapat diproses karena kondisi belum terpenuhi.";
   if (code.includes("already-exists")) return "Email akun tersebut sudah digunakan.";
   if (code.includes("resource-exhausted") || /quota\s*exceeded/i.test(String(error?.message || ""))) {
@@ -4410,23 +4410,25 @@ function resetStore() {
   pageSubscriptionKey = "";
 }
 
-async function ensureBranchDataInitialized(userData) {
-  // Superadmin adalah akun pusat. Jangan jadikan Cloud Function migrasi sebagai
-  // prasyarat autentikasi; migrasi dijalankan setelah dashboard pusat terbuka.
-  if (userData?.role === "superadmin") return { ...userData };
+async function validateLoginProfile(userData) {
+  const role = String(userData?.role || "");
+  if (userData?.active !== true) throw new Error("Akun ini dinonaktifkan. Hubungi Admin.");
+  if (!ROLE_LABELS[role]) throw new Error("Role akun tidak dikenali. Hubungi Admin.");
 
-  if (["spv", "cashier"].includes(String(userData?.role || "")) && !String(userData?.branchId || "").trim()) {
-    // Profil cache browser mungkin masih berasal dari sebelum migrasi; cek ulang profil server.
-    const uid = String(userData?.uid || currentUser?.uid || "");
-    if (uid) {
-      const freshSnap = await getDocFromServer(doc(db, "users", uid));
-      if (freshSnap.exists()) userData = freshSnap.data();
+  // SPV/Kasir hanya boleh masuk setelah Superadmin menetapkan cabang aktif.
+  // Login tidak menjalankan migrasi dan tidak pernah menetapkan cabang otomatis.
+  if (["spv", "cashier"].includes(role)) {
+    const branchId = String(userData?.branchId || "").trim();
+    if (!branchId) throw new Error("Akun ini belum ditempatkan pada cabang. Hubungi Superadmin pusat.");
+    const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
+    if (!branchSnap.exists() || branchSnap.data()?.active !== true) {
+      throw new Error("Cabang akun ini tidak ditemukan atau sudah tidak aktif. Hubungi Superadmin pusat.");
     }
-    if (!String(userData?.branchId || "").trim()) {
-      throw new Error("Akun ini belum ditempatkan pada cabang. Login SPV/Kasir dibuka setelah migrasi Cabang 1 berhasil.");
-    }
+    return { ...userData, branchName: String(branchSnap.data()?.name || userData.branchName || "") };
   }
-  return userData;
+
+  // Superadmin dan Mitra tetap menggunakan alur login sebelumnya.
+  return { ...userData };
 }
 
 function branchMigrationErrorMessage(error) {
@@ -4435,24 +4437,31 @@ function branchMigrationErrorMessage(error) {
     return "Cloud Function initializeBranchData belum tersedia. Deploy fungsi tersebut dari folder functions.";
   }
   if (code === "permission-denied") {
-    return "Cloud Function menolak akun ini. Pastikan profil users/{UID} memiliki role: superadmin dan active: true.";
+    return "Cloud Function hanya dapat dijalankan oleh akun Superadmin aktif. Pastikan profil Superadmin benar.";
   }
   if (code === "internal") {
-    return "Cloud Function initializeBranchData gagal di server. Superadmin tetap bisa masuk; periksa Logs fungsi tersebut di Firebase Console.";
+    return "Cloud Function initializeBranchData gagal di server. Periksa Logs fungsi tersebut di Firebase Console.";
+  }
+  if (code === "failed-precondition") {
+    return "Cabang pertama belum dibuat sebagai cabang utama. Buat cabang melalui menu Cabang terlebih dahulu.";
   }
   const detail = String(error?.message || "").trim();
   return detail || "Persiapan Cabang 1 belum berhasil. Periksa status Cloud Function initializeBranchData.";
 }
 
 async function runInitialBranchMigration() {
-  if (profile?.role !== "superadmin") return false;
+  if (profile?.role !== "superadmin") {
+    toast("Hanya Superadmin pusat yang dapat menyiapkan data cabang pertama.", "error");
+    return false;
+  }
+  const actorUid = String(currentUser?.uid || profile?.uid || "");
+  if (!actorUid) return false;
   if (branchMigrationStatus === "complete") return true;
   if (branchMigrationPromise) return branchMigrationPromise;
 
-  const actorUid = profile.uid;
   branchMigrationStatus = "running";
   branchMigrationError = null;
-  if (activePage === "dashboard") renderPage();
+  if (profile?.uid === actorUid && profile?.role === "superadmin" && activePage === "dashboard") renderPage();
 
   let task;
   task = Promise.resolve().then(async () => {
@@ -4461,25 +4470,30 @@ async function runInitialBranchMigration() {
         throw Object.assign(new Error("Cloud Function initializeBranchData belum dikonfigurasi pada aplikasi."), { code: "functions/not-found" });
       }
       const result = await initializeBranchDataCallable({});
-      if (profile?.uid !== actorUid) return false;
+      if ((currentUser?.uid || profile?.uid) !== actorUid) return false;
       if (result?.data?.ready !== true) throw new Error("Cloud Function belum mengonfirmasi bahwa Cabang 1 siap.");
       branchMigrationStatus = "complete";
       branchMigrationError = null;
-      toast("Persiapan Cabang 1 berhasil. Data lama sudah terhubung ke cabang pertama.", "success");
+      const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+      if (defaultBranch) defaultBranch.legacyDataMigrated = true;
+      renderNav();
+      if (result.data.alreadyCompleted !== true) {
+        toast("Data lama berhasil dihubungkan ke cabang pertama.", "success");
+      }
       return true;
     } catch (error) {
-      if (profile?.uid !== actorUid) {
-        console.warn("Persiapan cabang selesai setelah sesi Superadmin berubah.", error);
+      if ((currentUser?.uid || profile?.uid) !== actorUid) {
+        console.warn("Persiapan cabang selesai setelah sesi pengguna berubah.", error);
         return false;
       }
       branchMigrationStatus = "error";
       branchMigrationError = error;
-      console.error("Persiapan Cabang 1 gagal; sesi Superadmin tetap aktif.", {
+      console.error("Persiapan Cabang 1 gagal; sesi pengguna tidak otomatis dikeluarkan.", {
         code: error?.code || "unknown",
         message: error?.message || String(error),
         details: error?.details || null
       });
-      toast(`Login Superadmin berhasil, tetapi migrasi Cabang 1 belum selesai. ${branchMigrationErrorMessage(error)}`, "error");
+      toast(`Persiapan Cabang 1 belum selesai. ${branchMigrationErrorMessage(error)}`, "error");
       return false;
     } finally {
       if (branchMigrationPromise === task) branchMigrationPromise = null;
@@ -4491,12 +4505,19 @@ async function runInitialBranchMigration() {
 }
 
 function renderBranchMigrationNotice() {
-  if (profile?.role !== "superadmin" || !["running", "error"].includes(branchMigrationStatus)) return "";
+  if (profile?.role !== "superadmin" || !branches.some(item => item.id === DEFAULT_BRANCH_ID)
+      || !["pending", "running", "error"].includes(branchMigrationStatus)) return "";
   const failed = branchMigrationStatus === "error";
+  const running = branchMigrationStatus === "running";
   const message = failed
     ? branchMigrationErrorMessage(branchMigrationError)
-    : "KALAP sedang menyiapkan Cabang 1 dan menghubungkan data lama. Dashboard pusat tetap dapat digunakan.";
-  return `<section class="panel" style="margin-bottom:14px;border:1px solid ${failed ? "#d9a441" : "#9ab6d2"};background:${failed ? "#fffaf0" : "#f4f8fc"}"><div class="panel-header"><div><h3 class="panel-title">${failed ? "Persiapan cabang belum selesai" : "Menyiapkan Cabang 1"}</h3><div class="panel-subtitle">${escapeHtml(message)}</div></div>${failed ? '<button type="button" class="btn btn-primary" id="retry-branch-migration">Coba lagi</button>' : '<span class="muted">Memproses…</span>'}</div></section>`;
+    : running
+      ? "Sedang menghubungkan data lama ke cabang pertama. Login pengguna lain tetap tidak terganggu."
+      : "Cabang pertama sudah dibuat, tetapi data operasional lama belum dihubungkan. Jalankan persiapan ini satu kali agar riwayat lama masuk ke cabang pertama.";
+  const button = running
+    ? '<span class="muted">Memproses…</span>'
+    : '<button type="button" class="btn btn-primary" id="retry-branch-migration">Hubungkan data lama</button>';
+  return `<section class="panel" style="margin-bottom:14px;border:1px solid ${failed ? "#d9a441" : "#9ab6d2"};background:${failed ? "#fffaf0" : "#f4f8fc"}"><div class="panel-header"><div><h3 class="panel-title">${failed ? "Persiapan cabang belum selesai" : running ? "Menyiapkan data cabang pertama" : "Hubungkan data lama ke cabang pertama"}</h3><div class="panel-subtitle">${escapeHtml(message)}</div></div>${button}</div></section>`;
 }
 
 function subscribeBranches() {
@@ -4508,6 +4529,10 @@ function subscribeBranches() {
         || String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
     branchesLoaded = true;
     if (selectedBranchId && !branches.some(item => item.id === selectedBranchId)) selectedBranchId = null;
+    const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
+    if (!defaultBranch) branchMigrationStatus = "idle";
+    else if (defaultBranch.legacyDataMigrated === true) branchMigrationStatus = "complete";
+    else if (branchMigrationStatus !== "running" && branchMigrationStatus !== "error") branchMigrationStatus = "pending";
     renderNav();
     if (["dashboard", "accounts"].includes(activePage)) renderPage();
   }, onDataError);
@@ -4517,7 +4542,11 @@ function subscribeBranches() {
 function openCreateBranchModal() {
   if (profile?.role !== "superadmin") return;
   const root = $("#modal-root");
-  root.innerHTML = `<div class="modal-backdrop" data-branch-modal-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="create-branch-title"><div class="modal-head"><div><h2 id="create-branch-title">Tambah cabang</h2><p>Buat ruang operasional baru tanpa mengubah data cabang yang sudah ada.</p></div><button type="button" class="modal-close" data-branch-modal-close aria-label="Tutup">×</button></div><form id="create-branch-form"><div class="form-field"><label for="new-branch-name">Nama cabang</label><input id="new-branch-name" name="name" maxlength="80" required placeholder="Contoh: Cabang Medan Baru"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-modal-close>Batal</button><button type="submit" class="btn btn-primary">Simpan cabang</button></div></form></section></div>`;
+  const hasDefaultBranch = branches.some(item => item.id === DEFAULT_BRANCH_ID);
+  const branchHelp = hasDefaultBranch
+    ? "Buat ruang operasional baru. Akun SPV/Kasir dapat ditempatkan ke cabang ini saat dibuat."
+    : "Cabang pertama akan menjadi cabang utama dan menerima data operasional lama yang sudah ada di KALAP.";
+  root.innerHTML = `<div class="modal-backdrop" data-branch-modal-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="create-branch-title"><div class="modal-head"><div><h2 id="create-branch-title">Tambah cabang</h2><p>${escapeHtml(branchHelp)}</p></div><button type="button" class="modal-close" data-branch-modal-close aria-label="Tutup">×</button></div><form id="create-branch-form"><div class="form-field"><label for="new-branch-name">Nama cabang</label><input id="new-branch-name" name="name" maxlength="80" required placeholder="Contoh: Cabang Medan Baru"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-modal-close>Batal</button><button type="submit" class="btn btn-primary">Simpan cabang</button></div></form></section></div>`;
   root.querySelectorAll("[data-branch-modal-close], [data-branch-modal-backdrop]").forEach(element => element.addEventListener("click", event => {
     if (event.target === element || element.matches("[data-branch-modal-close]")) root.innerHTML = "";
   }));
@@ -4532,18 +4561,44 @@ async function createBranchSubmit(event) {
   const button = form.querySelector('[type="submit"]');
   const name = String(new FormData(form).get("name") || "").trim();
   if (!name) return toast("Nama cabang wajib diisi.", "error");
-  if (branches.some(item => String(item.name || "").trim().toLowerCase() === name.toLowerCase())) {
-    return toast("Nama cabang tersebut sudah digunakan.", "error");
-  }
   setBusy(button, true, "Menyimpan...");
+  let createdDefaultBranch = false;
   try {
-    await addDoc(collection(db, "branches"), {
-      name, active: true, isDefault: false,
-      createdAt: serverTimestamp(), createdBy: profile.uid,
-      updatedAt: serverTimestamp(), updatedBy: profile.uid
+    // Gunakan data server agar cabang pertama hanya ditetapkan satu kali.
+    const existingSnap = await getDocsFromServer(firestoreQuery(collection(db, "branches"), limit(200)));
+    const existingRows = existingSnap.docs.map(item => ({ id: item.id, ...item.data() }));
+    if (existingRows.some(item => String(item.name || "").trim().toLowerCase() === name.toLowerCase())) {
+      throw new Error("Nama cabang tersebut sudah digunakan.");
+    }
+    const hasDefaultBranch = existingRows.some(item => item.id === DEFAULT_BRANCH_ID);
+    const isDefault = !hasDefaultBranch;
+    const branchId = isDefault ? DEFAULT_BRANCH_ID : null;
+    const branchRef = isDefault
+      ? doc(db, "branches", DEFAULT_BRANCH_ID)
+      : doc(collection(db, "branches"));
+    await setDoc(branchRef, {
+      name,
+      active: true,
+      isDefault,
+      legacyDataMigrated: isDefault ? false : true,
+      createdAt: serverTimestamp(),
+      createdBy: profile.uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: profile.uid
     });
+    createdDefaultBranch = isDefault;
+    if (!isDefault) {
+      // New branches are immediately available, but have no inherited legacy data.
+      toast(`Cabang ${name} berhasil ditambahkan.`, "success");
+    }
     $("#modal-root").innerHTML = "";
-    toast(`Cabang ${name} berhasil ditambahkan.`, "success");
+    if (createdDefaultBranch) {
+      branchMigrationStatus = "pending";
+      toast(`Cabang ${name} berhasil dibuat. Data lama perlu dihubungkan ke cabang ini.`, "success");
+      // Migrasi dilakukan oleh Superadmin sebagai langkah penyiapan cabang,
+      // bukan oleh proses login pengguna.
+      await runInitialBranchMigration();
+    }
   } catch (error) {
     toast(friendlyError(error), "error");
   } finally {
@@ -4679,36 +4734,33 @@ async function startApp() {
     }
     currentUser = user;
     resetStore();
-    setOperationLoading(true, "Memverifikasi akun", "Memastikan akun aktif dan menyiapkan dashboard sesuai hak akses.");
+    setOperationLoading(true, "Memverifikasi akun", "Memastikan akun aktif dan memeriksa penempatan cabang bila diperlukan.");
     const profileRef = doc(db, "users", user.uid);
     try {
       // Try the local cache first: repeat logins can open the workspace immediately.
       let cached = null;
       try { cached = await getDocFromCache(profileRef); } catch (_) { /* first visit: no cached profile */ }
       if (cached?.exists()) {
-        const preparedCachedProfile = await ensureBranchDataInitialized(cached.data());
+        const preparedCachedProfile = await validateLoginProfile(cached.data());
         applyProfile(preparedCachedProfile);
-        if (preparedCachedProfile.role === "superadmin") void runInitialBranchMigration();
         // Verify role/status against the server in the background.
         getDocFromServer(profileRef).then(async serverSnap => {
           if (!serverSnap.exists() || serverSnap.data().active !== true || !ROLE_LABELS[serverSnap.data().role]) {
             signOut(auth);
             return;
           }
-          const fresh = await ensureBranchDataInitialized(serverSnap.data());
+          const fresh = await validateLoginProfile(serverSnap.data());
           const roleChanged = profile?.role !== fresh.role || profile?.partnerId !== fresh.partnerId
             || profile?.branchId !== fresh.branchId || profile?.active !== fresh.active;
           profile = { uid: user.uid, ...fresh };
           if (roleChanged) { startSubscriptions(); renderPage(); }
-          if (fresh.role === "superadmin") void runInitialBranchMigration();
         }).catch(error => console.warn("Profile background verification failed:", error));
         return;
       }
       const snap = await getDoc(profileRef);
       if (!snap.exists()) throw new Error("Profil akun belum dibuat oleh Admin.");
-      const preparedProfile = await ensureBranchDataInitialized(snap.data());
+      const preparedProfile = await validateLoginProfile(snap.data());
       applyProfile(preparedProfile);
-      if (preparedProfile.role === "superadmin") void runInitialBranchMigration();
     } catch (error) {
       toast(friendlyError(error), "error");
       setOperationLoading(false);
@@ -10344,7 +10396,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.1", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.3", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
