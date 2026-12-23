@@ -22,6 +22,28 @@ service cloud.firestore {
     function isPartner() { return roleIs('partner'); }
     function isStaff() { return isSuperadmin() || isSpv(); }
 
+    // Superadmin selalu global; SPV/Kasir hanya dapat mengakses data cabang akunnya.
+    function branchDataMatches(data) {
+      return isSuperadmin()
+        || ((isSpv() || isCashier())
+          && myProfile().get('branchId', null) is string
+          && myProfile().get('branchId', '').size() > 0
+          && data.get('branchId', null) == myProfile().branchId);
+    }
+    function branchDataCanCreate(data) { return branchDataMatches(data); }
+    function branchDataCanUpdate() {
+      return branchDataMatches(resource.data) && branchDataMatches(request.resource.data);
+    }
+    function closingDocumentId(branchId, dateKey) {
+      return branchId == 'cabang-1' ? dateKey : branchId + '__' + dateKey;
+    }
+    function businessDateIsOpen(dateKey, branchId) {
+      let resolvedBranchId = branchId is string && branchId.size() > 0 ? branchId : 'cabang-1';
+      let closingId = closingDocumentId(resolvedBranchId, dateKey);
+      let closingPath = /databases/$(database)/documents/dailyClosings/$(closingId);
+      return !exists(closingPath) || get(closingPath).data.status in ['open', 'reopened'];
+    }
+
     function partnerOwnsActiveMenu(menuId) {
       let menuPath = /databases/$(database)/documents/menus/$(menuId);
       return menuId is string
@@ -92,11 +114,6 @@ service cloud.firestore {
             && resetTransactionBelongsToTargetDay(get(movementPath).data.transactionId)));
     }
 
-    function businessDateIsOpen(dateKey) {
-      let closingPath = /databases/$(database)/documents/dailyClosings/$(dateKey);
-      return !exists(closingPath) || get(closingPath).data.status in ['open', 'reopened'];
-    }
-
     function validNewManagedUser(userId) {
       return request.resource.data.keys().hasAll([
         'uid', 'displayName', 'email', 'role', 'partnerId', 'partnerName',
@@ -112,7 +129,14 @@ service cloud.firestore {
       && (request.resource.data.role == 'partner'
         ? request.resource.data.partnerId is string
           && get(/databases/$(database)/documents/partners/$(request.resource.data.partnerId)).data.active == true
-        : request.resource.data.partnerId == null);
+          && request.resource.data.get('branchId', null) == null
+        : request.resource.data.partnerId == null
+          && request.resource.data.branchId is string
+          && request.resource.data.branchId.size() > 0
+          && exists(/databases/$(database)/documents/branches/$(request.resource.data.branchId))
+          && get(/databases/$(database)/documents/branches/$(request.resource.data.branchId)).data.active == true
+          && request.resource.data.branchName is string
+          && request.resource.data.branchName.size() > 0);
     }
 
     // Saat batch dibatalkan, semua koreksi yang telah diterima pada rantainya
@@ -251,6 +275,20 @@ service cloud.firestore {
     }
 
 
+
+    match /branches/{branchId} {
+      allow get, list: if isSuperadmin();
+      allow create: if isSuperadmin()
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.active == true
+        && request.resource.data.isDefault == false
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update: if isSuperadmin();
+      allow delete: if false;
+    }
+
     match /users/{userId} {
       allow get: if signedIn() && (request.auth.uid == userId || isSuperadmin());
       allow list: if isSuperadmin();
@@ -312,9 +350,9 @@ service cloud.firestore {
     match /menus/{menuId} {
       // Superadmin aktif tidak dibatasi validasi operasional saat mengelola saldo menu.
       allow update: if isSuperadmin();
-      allow read: if isStaff() || isCashier()
+      allow read: if (isStaff() || isCashier()) && branchDataMatches(resource.data)
         || (isPartner() && resource.data.partnerId == myProfile().partnerId);
-      allow create: if validNewMenu(menuId);
+      allow create: if branchDataCanCreate(request.resource.data) && validNewMenu(menuId);
       allow update: if (isSuperadmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockBusinessDate', 'updatedAt', 'lastMovementId'])
           && request.resource.data.stock is int
@@ -329,7 +367,7 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/stockMovements/$(request.resource.data.lastMovementId)).data.actorUid == request.auth.uid
           && getAfter(/databases/$(database)/documents/stockMovements/$(request.resource.data.lastMovementId)).data.stockAfter == request.resource.data.stock)
         || superadminStockEditLinked(menuId)
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           // Sinkronisasi saldo harian untuk menu Mitra, termasuk data lama yang
           // hanya memiliki partnerName. Perbaikan jumlah pada tanggal yang sama
           // juga diizinkan bila saldo dokumen berbeda dari buku pergerakan.
@@ -343,7 +381,7 @@ service cloud.firestore {
             || request.resource.data.stock != resource.data.get('stock', 0))
           && request.resource.data.updatedAt == request.time
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockBusinessDate', 'updatedAt']))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resetAuthorizationContains('menuIds', menuId)
           && request.resource.data.stock is int
           && request.resource.data.stock >= 0
@@ -364,7 +402,7 @@ service cloud.firestore {
             ? request.resource.data.stockBusinessDate == get(/databases/$(database)/documents/systemResetAuthorizations/active).data.resetDateKey
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockBusinessDate', 'updatedAt', 'lastMovementId'])
             : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'updatedAt', 'lastMovementId'])))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['manualStockInputDates'])
           && request.resource.data.manualStockInputDates is list
           && request.resource.data.manualStockInputDates.size() <= 366)
@@ -381,7 +419,7 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted','deletedAt','deletedBy','active','updatedAt','updatedBy']))
-        || ((isPOSUser() || isStaff())
+        || (((isPOSUser() && branchDataCanUpdate()) || (isStaff() && branchDataCanUpdate()))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockBusinessDate', 'updatedAt', 'lastMovementId', 'manualStockInputDates'])
           && request.resource.data.stock is int
           && request.resource.data.stock >= 0
@@ -395,15 +433,15 @@ service cloud.firestore {
     }
 
     match /menuArchives/{menuId} {
-      allow get: if isPOSUser();
-      allow list: if isStaff();
+      allow get: if isPOSUser() && branchDataMatches(resource.data);
+      allow list: if isStaff() && branchDataMatches(resource.data);
       allow create: if isSuperadmin()
         && request.resource.data.originalMenuId == menuId
         && request.resource.data.active == false
         && request.resource.data.deleted == true
         && request.resource.data.archivedBy == request.auth.uid
         && request.resource.data.archivedAt == request.time;
-      allow update: if isPOSUser()
+      allow update: if isPOSUser() && branchDataCanUpdate()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'updatedAt', 'lastMovementId'])
         && request.resource.data.stock is int
         && request.resource.data.stock >= 0
@@ -417,8 +455,8 @@ service cloud.firestore {
 
 
     match /transactions/{transactionId} {
-      allow read: if isStaff() || (isCashier() && resource.data.cashierUid == request.auth.uid);
-      allow create: if isPOSUser()
+      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isCashier() && branchDataMatches(resource.data) && resource.data.cashierUid == request.auth.uid);
+      allow create: if branchDataCanCreate(request.resource.data) && isPOSUser()
         && request.resource.data.cashierUid == request.auth.uid
         && request.resource.data.status == 'completed'
         && request.resource.data.total is int
@@ -435,9 +473,9 @@ service cloud.firestore {
         && (request.resource.data.paymentMethod == 'cash'
           ? request.resource.data.amountReceived is int && request.resource.data.amountReceived >= request.resource.data.total && request.resource.data.changeAmount == request.resource.data.amountReceived - request.resource.data.total
           : request.resource.data.amountReceived == null && request.resource.data.changeAmount == 0)
-        && businessDateIsOpen(request.resource.data.businessDate)
+        && businessDateIsOpen(request.resource.data.businessDate, request.resource.data.branchId)
         && request.resource.data.createdAt == request.time;
-      allow update: if isPOSUser()
+      allow update: if branchDataCanUpdate() && isPOSUser()
         && resource.data.status == 'completed'
         && request.resource.data.status == 'cancelled'
         && request.resource.data.cancelledAt == request.time
@@ -446,21 +484,21 @@ service cloud.firestore {
         && (resource.data.keys().hasAny(['businessDate'])
           ? request.resource.data.cancelBusinessDate == resource.data.businessDate
           : isStaff())
-        && businessDateIsOpen(request.resource.data.cancelBusinessDate)
+        && businessDateIsOpen(request.resource.data.cancelBusinessDate, resource.data.branchId)
         && request.resource.data.cancelMovementIds is list
         && request.resource.data.cancelMovementIds.size() == resource.data.items.size()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelledAt','cancelledBy','cancelledByName','cancelBusinessDate','cancelReason','cancelMovementIds'])
         && (isStaff() || resource.data.cashierUid == request.auth.uid);
-      allow delete: if fullSystemResetContains('transactionIds', transactionId)
+      allow delete: if branchDataMatches(resource.data) && (fullSystemResetContains('transactionIds', transactionId)
         || (resetAuthorizationContains('transactionIds', transactionId)
           && (resource.data.get('businessDate', '') == get(/databases/$(database)/documents/dailyResetAuthorizations/active).data.dateKey
-            || resetTimestampInTargetDay(resource.data.get('createdAt', null))));
+            || resetTimestampInTargetDay(resource.data.get('createdAt', null)))));
     }
 
     match /stockMovements/{movementId} {
       // Superadmin aktif boleh membuat, merevisi, dan membatalkan catatan pergerakan stok.
       allow create, update, delete: if isSuperadmin();
-      allow read: if isStaff() || (isPartner() && resource.data.partnerId == myProfile().partnerId);
+      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId);
       allow create: if (isSuperadmin()
           && request.resource.data.source == 'stock_daily_delete'
           && request.resource.data.type == 'adjustment'
@@ -495,7 +533,7 @@ service cloud.firestore {
         && request.resource.data.stockBefore is int
         && request.resource.data.stockAfter is int
         && request.resource.data.createdAt == request.time
-        && ((request.resource.data.type == 'sale' && isPOSUser()
+        && ((request.resource.data.type == 'sale' && isPOSUser() && branchDataCanCreate(request.resource.data)
               && request.resource.data.stockBefore - request.resource.data.stockAfter == request.resource.data.qty
               && request.resource.data.transactionId is string
               && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.cashierUid == request.auth.uid
@@ -503,19 +541,19 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId))
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.lastMovementId == movementId
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.stock == request.resource.data.stockAfter)
-          || (request.resource.data.type == 'in' && isStaff()
+          || (request.resource.data.type == 'in' && isStaff() && branchDataCanCreate(request.resource.data)
               && request.resource.data.stockAfter - request.resource.data.stockBefore == request.resource.data.qty
               && existsAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId))
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.lastMovementId == movementId
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.stock == request.resource.data.stockAfter)
-          || (request.resource.data.type == 'in' && isStaff()
+          || (request.resource.data.type == 'in' && isStaff() && branchDataCanCreate(request.resource.data)
               && request.resource.data.get('scheduledForFuture', false) == true
               && request.resource.data.source == 'manual'
               && request.resource.data.businessDate is string
               && request.resource.data.stockAfter - request.resource.data.stockBefore == request.resource.data.qty
               && exists(/databases/$(database)/documents/menus/$(request.resource.data.menuId))
               && get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.get('active', true) == true)
-          || (request.resource.data.type == 'sale_cancel' && isPOSUser()
+          || (request.resource.data.type == 'sale_cancel' && isPOSUser() && branchDataCanCreate(request.resource.data)
               && request.resource.data.stockAfter - request.resource.data.stockBefore == request.resource.data.qty
               && request.resource.data.transactionId is string
               && existsAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId))
@@ -527,7 +565,7 @@ service cloud.firestore {
                 || (existsAfter(/databases/$(database)/documents/menuArchives/$(request.resource.data.menuId))
                   && getAfter(/databases/$(database)/documents/menuArchives/$(request.resource.data.menuId)).data.lastMovementId == movementId
                   && getAfter(/databases/$(database)/documents/menuArchives/$(request.resource.data.menuId)).data.stock == request.resource.data.stockAfter)))
-          || (request.resource.data.type == 'adjustment' && isStaff()
+          || (request.resource.data.type == 'adjustment' && isStaff() && branchDataCanCreate(request.resource.data)
               && request.resource.data.adjustmentDelta is int
               && request.resource.data.adjustmentDelta != 0
               && request.resource.data.stockAfter - request.resource.data.stockBefore == request.resource.data.adjustmentDelta
@@ -537,7 +575,7 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId))
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.lastMovementId == movementId
               && getAfter(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.stock == request.resource.data.stockAfter)
-          || (request.resource.data.type == 'reset' && isStaff()
+          || (request.resource.data.type == 'reset' && isStaff() && branchDataCanCreate(request.resource.data)
               && resetAuthorizationContains('menuIds', request.resource.data.menuId)
               && resetAuthorizationContains('resetMovementIds', movementId)
               && request.resource.data.businessDate == get(/databases/$(database)/documents/dailyResetAuthorizations/active).data.dateKey
@@ -559,7 +597,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'hiddenFromDaily', 'hiddenAt', 'hiddenBy', 'hiddenByName'
           ]))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'in'
           && resource.data.get('voided', false) == false
           && request.resource.data.editedQty is int
@@ -613,7 +651,7 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.baseRequestId is string
               && exists(/databases/$(database)/documents/stockRequests/$(get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.baseRequestId))
               && get(/databases/$(database)/documents/stockRequests/$(get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.baseRequestId)).data.movementId == request.resource.data.supersededByBatchMovementId)))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'in'
           && resource.data.get('voided', false) == false
           && request.resource.data.voided == true
@@ -627,7 +665,7 @@ service cloud.firestore {
           && (resource.data.get('requestId', null) == null
             || (existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
               && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status == 'voided')))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'in'
           && resource.data.get('voided', false) == false
           && resource.data.get('requestId', null) is string
@@ -649,7 +687,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'hiddenFromDaily', 'hiddenAt', 'hiddenBy', 'hiddenByName'
           ]))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'adjustment'
           && resource.data.source == 'partner_stock_adjustment'
           && resource.data.get('requestId', null) is string
@@ -673,7 +711,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'hiddenFromDaily', 'hiddenAt', 'hiddenBy', 'hiddenByName'
           ]))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'adjustment'
           && resource.data.source == 'stock_daily_edit'
           && resource.data.sourceMovementId is string
@@ -689,7 +727,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'hiddenFromDaily', 'hiddenAt', 'hiddenBy', 'hiddenByName'
           ]))
-        || (isStaff()
+        || ((isStaff() && branchDataCanUpdate())
           && resource.data.type == 'in'
           && resource.data.get('voided', false) == false
           && resource.data.get('requestId', null) == null
@@ -701,12 +739,12 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'hiddenFromDaily', 'hiddenAt', 'hiddenBy', 'hiddenByName'
           ]));
-      allow delete: if fullSystemResetContains('stockMovementIds', movementId)
+      allow delete: if branchDataMatches(resource.data) && (fullSystemResetContains('stockMovementIds', movementId)
         || (resetAuthorizationContains('stockMovementIds', movementId)
           && (resetTimestampInTargetDay(resource.data.get('createdAt', null))
             || (resource.data.get('transactionId', null) is string
               && resetAuthorizationContains('transactionIds', resource.data.transactionId))))
-        || (isStaff()
+        || ((isStaff() && branchDataMatches(resource.data))
           && resource.data.type == 'in'
           && resource.data.get('voided', false) == false
           && exists(/databases/$(database)/documents/menus/$(resource.data.menuId))
@@ -716,15 +754,15 @@ service cloud.firestore {
             == get(/databases/$(database)/documents/menus/$(resource.data.menuId)).data.stock
               - resource.data.get('editedQty', resource.data.qty)
           && (resource.data.get('requestId', null) == null
-            || !existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))));
+            || !existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)))));
     }
 
 
     match /cashflows/{cashflowId} {
       // Staf membaca semua catatan; kasir hanya boleh membaca catatan transaksi miliknya.
-      allow read: if isStaff() || (isCashier() && resource.data.transactionId is string
+      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isCashier() && branchDataMatches(resource.data) && resource.data.transactionId is string
         && get(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.cashierUid == request.auth.uid);
-      allow create: if (isStaff()
+      allow create: if ((isStaff() && branchDataCanCreate(request.resource.data))
           && request.resource.data.source == 'operational'
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.type in ['income', 'expense']
@@ -740,7 +778,7 @@ service cloud.firestore {
           && request.resource.data.amount is int
           && request.resource.data.amount > 0
           && request.resource.data.createdAt == request.time)
-        || (isPOSUser()
+        || ((isPOSUser() && branchDataCanCreate(request.resource.data))
           && request.resource.data.source == 'sale'
           && request.resource.data.type == 'income'
           && request.resource.data.createdBy == request.auth.uid
@@ -750,7 +788,7 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.total == request.resource.data.amount
           && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.paymentMethod in ['cash', 'qris', 'transfer']
           && request.resource.data.createdAt == request.time)
-        || (isPOSUser()
+        || ((isPOSUser() && branchDataCanCreate(request.resource.data))
           && request.resource.data.source == 'operational_sale'
           && request.resource.data.type == 'expense'
           && request.resource.data.category == 'Beban operasional - penjualan'
@@ -762,7 +800,7 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.paymentMethod == 'kalap_operational'
           && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.payerType == 'kalap'
           && request.resource.data.createdAt == request.time);
-      allow update: if isPOSUser()
+      allow update: if branchDataCanUpdate() && isPOSUser()
         && resource.data.transactionId is string
         && request.resource.data.status == 'cancelled'
         && request.resource.data.cancelledAt == request.time
@@ -771,25 +809,25 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId))
         && getAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.status == 'cancelled'
         && (isStaff() || getAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.cashierUid == request.auth.uid);
-      allow delete: if fullSystemResetContains('cashflowIds', cashflowId)
+      allow delete: if branchDataMatches(resource.data) && (fullSystemResetContains('cashflowIds', cashflowId)
         || (resetAuthorizationContains('cashflowIds', cashflowId)
           && resource.data.source in ['sale', 'operational_sale']
           && resource.data.transactionId is string
-          && resetAuthorizationContains('transactionIds', resource.data.transactionId));
+          && resetAuthorizationContains('transactionIds', resource.data.transactionId)));
     }
 
     match /partnerSales/{partnerSaleId} {
-      allow read: if isStaff() || (isPartner() && resource.data.partnerId == myProfile().partnerId)
+      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId)
         || (isCashier() && resource.data.transactionId is string
           && get(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.cashierUid == request.auth.uid);
-      allow create: if isPOSUser()
+      allow create: if branchDataCanCreate(request.resource.data) && isPOSUser()
         && request.resource.data.partnerId is string
         && request.resource.data.total is int
         && request.resource.data.total > 0
         && request.resource.data.transactionId is string
         && getAfter(/databases/$(database)/documents/transactions/$(request.resource.data.transactionId)).data.cashierUid == request.auth.uid
         && request.resource.data.createdAt == request.time;
-      allow update: if isPOSUser()
+      allow update: if branchDataCanUpdate() && isPOSUser()
         && resource.data.transactionId is string
         && request.resource.data.status == 'cancelled'
         && request.resource.data.cancelledAt == request.time
@@ -798,16 +836,16 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId))
         && getAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.status == 'cancelled'
         && (isStaff() || getAfter(/databases/$(database)/documents/transactions/$(resource.data.transactionId)).data.cashierUid == request.auth.uid);
-      allow delete: if fullSystemResetContains('partnerSaleIds', partnerSaleId)
+      allow delete: if branchDataMatches(resource.data) && (fullSystemResetContains('partnerSaleIds', partnerSaleId)
         || (resetAuthorizationContains('partnerSaleIds', partnerSaleId)
           && resource.data.transactionId is string
-          && resetAuthorizationContains('transactionIds', resource.data.transactionId));
+          && resetAuthorizationContains('transactionIds', resource.data.transactionId)));
     }
 
     match /stockRequests/{requestId} {
       // Superadmin aktif boleh menerima, menolak, merevisi, dan membatalkan pengajuan.
       allow update, delete: if isSuperadmin();
-      allow read: if isStaff() || (isPartner() && resource.data.partnerId == myProfile().partnerId);
+      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId);
 
       // Pengajuan baru atau permintaan koreksi terhadap satu batch stok yang sudah diterima.
       allow create: if isPartner()
@@ -819,7 +857,9 @@ service cloud.firestore {
         && request.resource.data.qty > 0
         && request.resource.data.qty <= 100000
         && request.resource.data.businessDate is string
-        && businessDateIsOpen(request.resource.data.businessDate)
+        && request.resource.data.branchId is string
+        && request.resource.data.branchId == get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.get('branchId', 'cabang-1')
+        && businessDateIsOpen(request.resource.data.businessDate, request.resource.data.branchId)
         && get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.partnerId == myProfile().partnerId
         && get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.active == true
         && get(/databases/$(database)/documents/partners/$(myProfile().partnerId)).data.active == true
@@ -885,7 +925,7 @@ service cloud.firestore {
           && resource.data.partnerId == myProfile().partnerId
           && resource.data.status == 'pending'
           && resource.data.get('requestType', 'stock') == 'stock'
-          && (!resource.data.keys().hasAny(['businessDate']) || businessDateIsOpen(resource.data.businessDate))
+          && (!resource.data.keys().hasAny(['businessDate']) || businessDateIsOpen(resource.data.businessDate, resource.data.get('branchId', 'cabang-1')))
           && request.resource.data.status == 'pending'
           && request.resource.data.qty is int
           && request.resource.data.qty > resource.data.qty
@@ -901,7 +941,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'qty', 'previousQty', 'changeType', 'changeQty', 'changedAt', 'changedBy', 'changedByName', 'note'
           ]))
-        || (isStaff() && (
+        || ((isStaff() && branchDataCanUpdate()) && (
           // Revisi jumlah pengajuan baru; adjustment keeps its original received baseline.
           (resource.data.status in ['pending', 'revised']
             && request.resource.data.status == 'revised'
@@ -1005,7 +1045,7 @@ service cloud.firestore {
                 && existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.baseRequestId))
                 && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.baseRequestId)).data.status == 'voided'
                 && latestCorrectionIsVoided(requestId))))
-          || (isStaff()
+          || ((isStaff() && branchDataCanUpdate())
             && resetAuthorizationContains('stockRequestParentIds', requestId)
             && resource.data.status == 'received'
             && resource.data.get('latestAdjustmentRequestId', null) is string
@@ -1048,7 +1088,7 @@ service cloud.firestore {
               'qty', 'receivedQty', 'editedAt', 'editedBy', 'editedByName', 'editNote'
             ]))
         ))
-        || (((isStaff()) || (isPartner() && resource.data.partnerId == myProfile().partnerId))
+        || ((((isStaff() && branchDataCanUpdate())) || (isPartner() && resource.data.partnerId == myProfile().partnerId))
           && resource.data.status in ['pending', 'revised']
           && request.resource.data.status == 'expired'
           && request.resource.data.expiredAt == request.time
@@ -1059,14 +1099,14 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'expiredAt', 'expiredBy', 'expiredByName', 'expiredForBusinessDate'
           ]));
-      allow delete: if fullSystemResetContains('stockRequestIds', requestId)
+      allow delete: if branchDataMatches(resource.data) && (fullSystemResetContains('stockRequestIds', requestId)
         || (resetAuthorizationContains('stockRequestIds', requestId)
           && resource.data.status in ['pending', 'received', 'voided']
           && (resetTimestampInTargetDay(resource.data.get('createdAt', null))
             || resetTimestampInTargetDay(resource.data.get('voidedAt', null))
             || (resource.data.get('movementId', null) is string
               && resetAuthorizationContains('stockMovementIds', resource.data.movementId))))
-        || (isStaff() && resource.data.status == 'received'
+        || ((isStaff() && branchDataMatches(resource.data)) && resource.data.status == 'received'
           && resource.data.get('requestType', 'stock') != 'adjustment'
           && (resource.data.get('latestAdjustmentRequestId', null) == null
             || resource.data.get('latestAdjustmentRequestId', '') == '')
@@ -1075,7 +1115,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/stockMovements/$(resource.data.movementId))
           && !existsAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId))
           && get(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.requestId == requestId)
-        || (isStaff() && resource.data.status == 'received'
+        || ((isStaff() && branchDataMatches(resource.data)) && resource.data.status == 'received'
           && resource.data.get('requestType', 'stock') != 'adjustment'
           && (resource.data.get('latestAdjustmentRequestId', null) == null
             || resource.data.get('latestAdjustmentRequestId', '') == '')
@@ -1087,24 +1127,26 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.requestId == requestId
           && getAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.hiddenFromDaily == true
           && getAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.hiddenAt == request.time
-          && getAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.hiddenBy == request.auth.uid);
+          && getAfter(/databases/$(database)/documents/stockMovements/$(resource.data.movementId)).data.hiddenBy == request.auth.uid));
     }
 
     match /stockRequestLocks/{menuId} {
       // Pengunci menu adalah bagian dari alur persetujuan yang dikelola Superadmin.
       allow create, update, delete: if isSuperadmin();
-      allow get: if isStaff()
+      allow get: if isStaff() && branchDataMatches(resource.data)
         || (isPartner()
           && (!exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
             || resource.data.partnerId == myProfile().partnerId));
-      allow list: if isStaff();
+      allow list: if isStaff() && branchDataMatches(resource.data);
       allow create: if isPartner()
         && request.resource.data.menuId == menuId
         && request.resource.data.partnerId == myProfile().partnerId
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.requestId is string
         && request.resource.data.businessDate is string
-        && businessDateIsOpen(request.resource.data.businessDate)
+        && request.resource.data.branchId is string
+        && request.resource.data.branchId == get(/databases/$(database)/documents/menus/$(menuId)).data.get('branchId', 'cabang-1')
+        && businessDateIsOpen(request.resource.data.businessDate, request.resource.data.branchId)
         && request.resource.data.createdAt == request.time
         && existsAfter(/databases/$(database)/documents/stockRequests/$(request.resource.data.requestId))
         && getAfter(/databases/$(database)/documents/stockRequests/$(request.resource.data.requestId)).data.menuId == menuId
@@ -1115,7 +1157,7 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if fullSystemResetContains('stockRequestLockIds', menuId)
         || resetAuthorizationContains('stockRequestLockIds', menuId)
-        || (isStaff() && (
+        || (isStaff() && branchDataMatches(resource.data) && (
         // Bersihkan lock yatim atau lock yang sudah diselesaikan/dikadaluarsakan.
         !exists(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
         || (existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
@@ -1129,22 +1171,23 @@ service cloud.firestore {
 
     match /dailyClosings/{dateKey} {
       // POS hanya perlu membaca dokumen pengunci tanggal ini; daftar riwayat khusus Superadmin/SPV.
-      allow get: if isPOSUser();
-      allow list: if isStaff();
+      allow get: if isPOSUser() && branchDataMatches(resource.data);
+      allow list: if isStaff() && branchDataMatches(resource.data);
 
-      allow create: if isStaff()
-        && request.resource.data.dateKey == dateKey
+      allow create: if isStaff() && branchDataCanCreate(request.resource.data)
+        && request.resource.data.dateKey is string
+        && dateKey == closingDocumentId(request.resource.data.branchId, request.resource.data.dateKey)
         && request.resource.data.status == 'closing'
         && request.resource.data.startedByUid == request.auth.uid
         && request.resource.data.startedAt == request.time
         && request.resource.data.closedAt == null
         && request.resource.data.createdAt == request.time;
 
-      allow update: if isStaff() && (
+      allow update: if isStaff() && branchDataCanUpdate() && (
         // Staff mulai proses closing; status lock mencegah transaksi POS baru.
         (resource.data.status in ['open', 'reopened']
           && request.resource.data.status == 'closing'
-          && request.resource.data.dateKey == dateKey
+          && dateKey == closingDocumentId(request.resource.data.branchId, request.resource.data.dateKey)
           && request.resource.data.startedByUid == request.auth.uid
           && request.resource.data.startedAt == request.time
           && request.resource.data.closedAt == null
@@ -1201,16 +1244,16 @@ service cloud.firestore {
             'status', 'failedAt', 'failureMessage'
           ]))
       );
-      allow delete: if (activeDailyResetAuthorization()
-          && get(/databases/$(database)/documents/dailyResetAuthorizations/active).data.dateKey == dateKey)
-        || fullSystemResetContains('closingIds', dateKey);
+      allow delete: if branchDataMatches(resource.data) && (resetAuthorizationContains('closingIds', dateKey)
+        || fullSystemResetContains('closingIds', dateKey));
 
       match /partnerSummaries/{partnerId} {
-        allow get: if isStaff() || (isPartner() && partnerId == myProfile().partnerId);
-        allow list: if isStaff();
+        allow get: if (isStaff() && branchDataMatches(get(/databases/$(database)/documents/dailyClosings/$(dateKey)).data)) || (isPartner() && partnerId == myProfile().partnerId);
+        allow list: if isStaff() && branchDataMatches(get(/databases/$(database)/documents/dailyClosings/$(dateKey)).data);
 
         allow create: if isStaff()
-          && request.resource.data.dateKey == dateKey
+          && branchDataMatches(getAfter(/databases/$(database)/documents/dailyClosings/$(dateKey)).data)
+          && request.resource.data.dateKey == getAfter(/databases/$(database)/documents/dailyClosings/$(dateKey)).data.dateKey
           && request.resource.data.partnerId == partnerId
           && request.resource.data.status == 'closed'
           && request.resource.data.disposition == 'pending'
@@ -1245,10 +1288,10 @@ service cloud.firestore {
               'status', 'disposition', 'dispositionAt', 'dispositionByUid', 'dispositionByName',
               'reopenedAt', 'reopenedByUid', 'updatedAt'
             ]))
-          || (isStaff()
+          || (isStaff() && branchDataMatches(get(/databases/$(database)/documents/dailyClosings/$(dateKey)).data)
             && resource.data.status == 'reopened'
             && request.resource.data.status == 'closed'
-            && request.resource.data.dateKey == dateKey
+            && request.resource.data.dateKey == get(/databases/$(database)/documents/dailyClosings/$(dateKey)).data.dateKey
             && request.resource.data.partnerId == partnerId
             && request.resource.data.disposition == 'pending'
             && request.resource.data.items is list
@@ -1270,7 +1313,7 @@ service cloud.firestore {
 
 
     match /partnerPayouts/{payoutId} {
-      allow read: if isStaff();
+      allow read: if isStaff() && branchDataMatches(resource.data);
       allow create, update: if isSuperadmin()
         && request.resource.data.dateKey is string
         && request.resource.data.partnerId is string
@@ -1445,11 +1488,11 @@ service cloud.firestore {
 
       allow create: if isPartner()
         && request.resource.data.keys().hasAll([
-          'partnerId', 'partnerName', 'requestedBy', 'requestedByName',
+          'branchId', 'partnerId', 'partnerName', 'requestedBy', 'requestedByName',
           'menuId', 'menuName', 'price', 'barcode', 'copies', 'status', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.keys().hasOnly([
-          'partnerId', 'partnerName', 'requestedBy', 'requestedByName',
+          'branchId', 'partnerId', 'partnerName', 'requestedBy', 'requestedByName',
           'menuId', 'menuName', 'price', 'barcode', 'copies', 'status', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.partnerId == myProfile().partnerId
@@ -1458,6 +1501,7 @@ service cloud.firestore {
         && request.resource.data.requestedByName is string
         && request.resource.data.menuId is string
         && partnerOwnsActiveMenu(request.resource.data.menuId)
+        && request.resource.data.branchId == get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.get('branchId', 'cabang-1')
         && request.resource.data.menuName == get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.name
         && request.resource.data.price is int
         && request.resource.data.price == get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.price

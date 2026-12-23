@@ -1,25 +1,23 @@
-# KALAP Management System v2.2.43
+# KALAP Management System v2.3.0
 
-## Revisi v2.2.43 — Perbaikan penghapusan Mitra tanpa indeks Collection Group
+## Revisi v2.3.0 — Pengelolaan banyak cabang
 
-- Query ringkasan closing saat menghapus Mitra tidak lagi memakai `collectionGroup("partnerSummaries")`.
-- Sistem membaca daftar dokumen `dailyClosings`, lalu mencari ringkasan Mitra melalui query pada subkoleksi setiap tanggal. Query dijalankan per kelompok 12 tanggal untuk membatasi beban paralel.
-- Pencarian memakai cakupan `COLLECTION` untuk setiap subkoleksi, bukan `COLLECTION_GROUP`. Karena itu, penghapusan tidak lagi meminta indeks `COLLECTION_GROUP_ASC` untuk `partnerSummaries.partnerId`.
-- Pencocokan ID Mitra dan fallback nama Mitra lama tetap dipertahankan. Hasil ganda dibuang berdasarkan path dokumen agar data tidak dihapus dua kali.
-- Loading login dan penghapusan Mitra dari v2.2.42 tetap dipertahankan. Service worker dinaikkan ke v2.2.43 agar cache aplikasi lama diganti.
-- Tidak mengubah Cloud Function, Firestore Rules, struktur dokumen, transaksi, stok, closing, keuangan, atau halaman lain.
+- Superadmin menjadi akun pusat tanpa penempatan cabang. Dashboard pusat menggabungkan informasi seluruh cabang.
+- Navbar Superadmin memiliki menu **Cabang** berisi daftar cabang dan tombol **Tambah Cabang**. Memilih cabang membuka workspace operasional cabang tersebut.
+- Pembuatan akun SPV dan Kasir mewajibkan penempatan ke satu cabang. Hak akses operasional mengikuti cabang pada profil akun.
+- Data operasional diberi `branchId`; query, cache browser, transaksi, stok, dan closing dibedakan per cabang. Cabang 1 mempertahankan ID closing lama berdasarkan tanggal agar riwayat sebelumnya tetap cocok. Cabang lain memakai ID closing gabungan cabang dan tanggal.
+- Grafik garis pada Dashboard pusat menampilkan garis berbeda untuk setiap cabang. Grafik lingkaran Dashboard menunjukkan kontribusi omzet setiap cabang dan total omzet gabungan di tengah. Grafik pembagian keuntungan di halaman Keuangan tetap dipertahankan.
+- Cloud Function `initializeBranchData` menyiapkan Cabang 1 dan melakukan migrasi satu kali terhadap data lama serta akun SPV/Kasir lama. Data lama tidak dihapus.
+- Pemisahan akun dan data Mitra belum dilakukan pada tahap ini; alur Mitra tetap seperti sebelumnya.
 
-### Penerapan v2.2.43
+**Penting:** sebelum rilis, ekspor/cadangkan Firestore. Deploy Cloud Function, indeks, dan Firestore Rules sesuai `MULTI_CABANG_SETUP.md`. Setelah versi hosting diperbarui, login Superadmin terlebih dahulu untuk menjalankan migrasi Cabang 1; jangan login SPV/Kasir sebelum migrasi selesai dan Firestore Rules baru aktif.
 
-1. Unggah/ganti `index.html` dan `service-worker.js` dari paket ini pada hosting KALAP.
-2. Buka kembali aplikasi. Service worker v2.2.43 akan mengganti cache shell versi sebelumnya. Lakukan hard refresh (`Ctrl + Shift + R`) bila halaman masih menampilkan versi lama.
-3. Untuk perbaikan query ini **tidak perlu** deploy indeks Firestore dan **tidak perlu** deploy ulang Cloud Function. Error indeks sebelumnya berasal dari query di browser, bukan dari Cloud Function.
-4. Pastikan label versi aplikasi menampilkan **v2.2.43** sebelum menguji penghapusan Mitra.
+Berkas lengkap dan urutan deploy GitHub Hosting dijelaskan di `MULTI_CABANG_SETUP.md`.
 
 ---
 
 
-## Riwayat revisi v2.2.42 — Loading login dan pendekatan indeks (query-nya digantikan v2.2.43)
+## Revisi v2.2.42 — Loading login, penghapusan Mitra, dan indeks closing
 
 - Login menampilkan loading overlay saat aplikasi menginisialisasi Firebase, memverifikasi kredensial, dan memeriksa profil akses. Pada login pertama tanpa cache, halaman tidak lagi tampak diam saat profil sedang dimuat; dashboard dibuka setelah profil akses berhasil dimuat. Pada sesi yang memiliki cache profil, dashboard dapat tampil lebih cepat dari cache lalu diverifikasi ulang di background.
 - Penghapusan Mitra dan penghapusan akun Mitra dari halaman Akun Pengguna menampilkan loading overlay selama proses pembersihan, bukan hanya mengubah teks tombol.
@@ -28,9 +26,14 @@
 - Cloud Function menghapus identitas Authentication dalam kelompok paralel terbatas. UID yang sudah tidak ada di Authentication tetap diperlakukan sebagai kondisi selesai, sehingga penghapusan dapat dilanjutkan saat dicoba ulang.
 - Tidak mengubah Firestore Rules, struktur dokumen, alur POS, stok, closing, keuangan, maupun tampilan halaman lain.
 
-### Catatan deployment v2.2.42 (tidak diperlukan untuk query v2.2.43)
+### Deploy revisi v2.2.42
 
-Pendekatan indeks Collection Group pada versi ini sudah digantikan oleh query per-subkoleksi pada v2.2.43. Untuk query penghapusan Mitra di versi terbaru, langkah deploy indeks dan Cloud Function tidak lagi diperlukan; cukup terapkan `index.html` dan `service-worker.js` v2.2.43 sesuai petunjuk di bagian atas.
+1. Dari folder proyek, deploy indeks Firestore: `firebase deploy --only firestore:indexes`. Jika Firebase CLI menampilkan indeks lama yang belum tercantum di file lokal, pilih **No** untuk mempertahankan indeks tersebut; jangan menyetujui penghapusan indeks lama.
+2. Tunggu sampai indeks `partnerSummaries` untuk `partnerId` dan `partnerName` berstatus **Enabled** di Firebase Console → Firestore Database → Indexes.
+3. Deploy Cloud Function yang diperbarui: `firebase deploy --only functions:deletePartnerAuthUsers`.
+4. Unggah `index.html` dan `service-worker.js` terbaru ke hosting KALAP, lalu lakukan hard refresh (`Ctrl + Shift + R`).
+
+Indeks dan Cloud Function perlu dideploy ke project `kalap-63628`; memperbarui file hosting saja belum menerapkan perubahan server tersebut.
 
 ## Revisi v2.2.41 — Penghapusan permanen akun Mitra
 
