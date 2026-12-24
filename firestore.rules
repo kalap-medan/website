@@ -292,12 +292,14 @@ service cloud.firestore {
 
 
     match /branches/{branchId} {
-      // Superadmin pusat dapat melihat seluruh cabang. SPV/Kasir hanya boleh
-      // membaca dokumen cabang yang memang ditetapkan pada profilnya; mereka
-      // tidak dapat membuat daftar atau berpindah ke cabang lain.
+      // Superadmin pusat dapat melihat seluruh cabang. Mitra hanya dapat
+      // melihat cabang aktif untuk memilih tujuan pengajuan stok. SPV/Kasir
+      // hanya dapat membaca cabang yang ditetapkan pada profilnya.
       allow get: if isSuperadmin()
+        || (isPartner() && resource.data.active == true)
         || ((isSpv() || isCashier()) && myProfile().get('branchId', '') == branchId);
-      allow list: if isSuperadmin();
+      // Mitra hanya memerlukan daftar nama cabang aktif untuk menentukan tujuan pengajuan stok.
+      allow list: if isSuperadmin() || (isPartner() && resource.data.active == true);
       allow create: if isSuperadmin()
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
@@ -880,6 +882,8 @@ service cloud.firestore {
         && request.resource.data.businessDate is string
         && request.resource.data.branchId is string
         && request.resource.data.branchId == get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.get('branchId', 'cabang-1')
+        && exists(/databases/$(database)/documents/branches/$(request.resource.data.branchId))
+        && get(/databases/$(database)/documents/branches/$(request.resource.data.branchId)).data.active == true
         && businessDateIsOpen(request.resource.data.businessDate, request.resource.data.branchId)
         && get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.partnerId == myProfile().partnerId
         && get(/databases/$(database)/documents/menus/$(request.resource.data.menuId)).data.active == true

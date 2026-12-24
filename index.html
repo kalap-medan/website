@@ -1338,7 +1338,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
         <label class="field-label" for="login-password">Kata sandi</label>
         <div class="password-wrap">
           <input id="login-password" type="password" autocomplete="current-password" placeholder="Masukkan kata sandi" required>
-          <button type="button" class="password-toggle" id="toggle-password" aria-label="Tampilkan kata sandi" aria-pressed="false" title="Tampilkan kata sandi">
+          <button type="button" class="password-toggle" id="toggle-password" data-password-toggle="login-password" aria-controls="login-password" aria-label="Tampilkan kata sandi" aria-pressed="false" title="Tampilkan kata sandi">
             <svg class="eye-icon" id="password-eye-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
         </div>
@@ -2953,6 +2953,8 @@ async function callApi(name, payload = {}) {
     requireRole("superadmin", "spv");
     const isSuperadminActor = liveStaffProfile.role === "superadmin";
     const requestId = payload.requestId ? String(payload.requestId) : null;
+    const requestedBranchId = String(payload.branchId || effectiveBranchId() || "").trim();
+    if (!requestedBranchId) throw new Error("Pilih cabang sebelum menerima atau memasukkan stok.");
     const todayKey = jakartaDateKey(new Date());
     // Penerimaan oleh Superadmin selalu dicatat pada hari berjalan, walaupun
     // pengajuan Mitra berasal dari tanggal sebelumnya atau sudah kedaluwarsa.
@@ -2965,7 +2967,7 @@ async function callApi(name, payload = {}) {
     }
     if (businessDate < todayKey) throw new Error("Input stok tidak dapat dilakukan untuk tanggal yang sudah lewat.");
     const isFutureSchedule = businessDate > todayKey;
-    const closingRef = doc(db, "dailyClosings", businessDate);
+    const closingRef = firestoreDoc(db, "dailyClosings", branchClosingId(businessDate, requestedBranchId));
     const menuId = String(payload.menuId || "");
     const requestedQty = Number(payload.qty);
     if (!menuId || !Number.isInteger(requestedQty) || requestedQty < 1 || requestedQty > 100000) throw new Error("Jumlah stok tidak valid.");
@@ -3027,6 +3029,10 @@ async function callApi(name, payload = {}) {
         if (!requestSnap.exists()) throw new Error("Pengajuan stok tidak ditemukan.");
         requestData = requestSnap.data();
         const requestBusinessDate = String(requestData.businessDate || dayKeyFromTimestamp(requestData.createdAt));
+        const requestBranchId = String(requestData.branchId || menu.branchId || DEFAULT_BRANCH_ID);
+        if (requestBranchId !== requestedBranchId || String(menu.branchId || DEFAULT_BRANCH_ID) !== requestedBranchId) {
+          throw new Error("Cabang pengajuan tidak cocok dengan cabang menu. Muat ulang data cabang sebelum menerima stok.");
+        }
         const requestStillOpen = ["pending", "revised"].includes(requestData.status)
           || (isSuperadminActor && requestData.status === "expired");
         if (requestBusinessDate !== businessDate && !isSuperadminActor) {
@@ -3126,7 +3132,7 @@ async function callApi(name, payload = {}) {
         partnerName: menu.partnerName || "—", stockBefore, stockAfter,
         note: String(payload.note || (movementType === "adjustment" ? `Koreksi stok mitra: ${adjustmentType}` : "")),
         source: requestId ? (movementType === "adjustment" ? "partner_stock_adjustment" : "partner_request") : "manual",
-        requestId, actorUid, actorName, createdAt
+        branchId: requestedBranchId, requestId, actorUid, actorName, createdAt
       });
       if (requestId) {
         stockPhase = "mengubah status pengajuan menjadi diterima";
@@ -3245,9 +3251,11 @@ async function callApi(name, payload = {}) {
     requireRole("partner");
     const partnerId = profile.partnerId;
     const menuId = String(payload.menuId || "");
+    const requestedBranchId = String(payload.branchId || "").trim();
     const qty = Number(payload.qty);
-    if (!partnerId || !menuId || !Number.isInteger(qty) || qty < 1 || qty > 100000) throw new Error("Data pengajuan stok tidak valid.");
+    if (!partnerId || !menuId || !requestedBranchId || !Number.isInteger(qty) || qty < 1 || qty > 100000) throw new Error("Data pengajuan stok tidak valid. Pilih menu, cabang, dan jumlah terlebih dahulu.");
     const menuRef = doc(db, "menus", menuId);
+    const branchRef = doc(db, "branches", requestedBranchId);
     const requestRef = doc(collection(db, "stockRequests"));
     const lockRef = doc(db, "stockRequestLocks", menuId);
     const businessDate = jakartaDateKey(new Date());
@@ -3279,11 +3287,15 @@ async function callApi(name, payload = {}) {
       }
     }
     const result = await runTransaction(db, async tx => {
-      const menuSnap = await tx.get(menuRef);
+      const [menuSnap, branchSnap, lockSnap] = await Promise.all([
+        tx.get(menuRef), tx.get(branchRef), tx.get(lockRef)
+      ]);
       if (!menuSnap.exists()) throw new Error("Menu tidak ditemukan.");
+      if (!branchSnap.exists() || branchSnap.data().active === false) throw new Error("Cabang tujuan tidak ditemukan atau sudah tidak aktif.");
       const menu = menuSnap.data();
       const branchId = String(menu.branchId || DEFAULT_BRANCH_ID);
-      const lockSnap = await tx.get(lockRef);
+      if (requestedBranchId !== branchId) throw new Error("Menu yang dipilih bukan menu untuk cabang tujuan. Pilih menu yang terdaftar pada cabang tersebut.");
+      const branchName = String(branchSnap.data().name || requestedBranchId);
       const summaryRef = firestoreDoc(db, "dailyClosings", branchClosingId(businessDate, branchId), "partnerSummaries", partnerId);
       const summarySnap = await tx.get(summaryRef);
       if (summarySnap.exists() && summarySnap.data().status === "closed") {
@@ -3333,9 +3345,9 @@ async function callApi(name, payload = {}) {
         return { requestId: existingRequestId, merged: true, previousQty, qty: totalQty };
       }
       const createdAt = serverTimestamp();
-      setBranchTransaction(tx, requestRef, { partnerId, partnerName, menuId, menuName: menu.name, qty, requestType: "stock", businessDate, branchId,
+      setBranchTransaction(tx, requestRef, { partnerId, partnerName, menuId, menuName: menu.name, qty, requestType: "stock", businessDate, branchId, branchName,
         note: String(payload.note || ""), status: "pending", createdAt, createdBy: actorUid });
-      setBranchTransaction(tx, lockRef, { requestId: requestRef.id, menuId, partnerId, partnerName, businessDate, branchId, createdAt, createdBy: actorUid });
+      setBranchTransaction(tx, lockRef, { requestId: requestRef.id, menuId, partnerId, partnerName, businessDate, branchId, branchName, createdAt, createdBy: actorUid });
       return { requestId: requestRef.id, merged: false, qty };
     });
     return result;
@@ -4607,17 +4619,19 @@ async function verifyBranchMigrationStatusFromServer() {
 }
 
 function subscribeBranches() {
-  if (profile?.role !== "superadmin") return;
-  const unsubscribe = onSnapshot(firestoreQuery(collection(db, "branches"), orderBy("createdAt", "asc"), limit(200)), { includeMetadataChanges: true }, snapshot => {
+  const canReadBranchDirectory = ["superadmin", "partner"].includes(profile?.role);
+  if (!canReadBranchDirectory) return;
+  const isSuperadminActor = profile?.role === "superadmin";
+  const unsubscribe = onSnapshot(firestoreQuery(collection(db, "branches"), where("active", "==", true), limit(200)), { includeMetadataChanges: true }, snapshot => {
     branches = snapshot.docs.map(item => ({ id: item.id, ...item.data() }))
       .filter(item => item.active !== false)
       .sort((a, b) => (a.isDefault === true ? -1 : b.isDefault === true ? 1 : 0)
         || String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
     branchesLoaded = true;
     if (selectedBranchId && !branches.some(item => item.id === selectedBranchId)) selectedBranchId = null;
-    // Snapshot cache browser bisa berisi nilai lama legacyDataMigrated=false.
-    // Hanya snapshot server yang boleh mengubah status migrasi yang dipersistenkan.
-    if (snapshot.metadata?.fromCache !== true) {
+    // Migrasi data lama tetap menjadi urusan Superadmin; Mitra hanya memerlukan
+    // direktori cabang aktif untuk menentukan tujuan pengajuan stok.
+    if (isSuperadminActor && snapshot.metadata?.fromCache !== true) {
       const defaultBranch = branches.find(item => item.id === DEFAULT_BRANCH_ID);
       if (!defaultBranch) {
         branchMigrationStatus = "idle";
@@ -4627,14 +4641,12 @@ function subscribeBranches() {
         branchMigrationError = null;
         branchMigrationVerifiedUid = profile?.uid || "";
       } else if (branchMigrationStatus !== "running" && branchMigrationVerifiedUid !== String(profile?.uid || "")) {
-        // Periksa marker server satu kali per sesi akun; marker yang sudah selesai
-        // akan menandai status complete walau snapshot cabang dari cache tertinggal.
         branchMigrationVerifiedUid = String(profile?.uid || "");
         void verifyBranchMigrationStatusFromServer();
       }
     }
     renderNav();
-    if (["dashboard", "accounts", "newMenu"].includes(activePage)) renderPage();
+    if (["dashboard", "accounts", "newMenu", "requests"].includes(activePage)) renderPage();
   }, onDataError);
   unsubscribers.push(unsubscribe);
 }
@@ -5358,7 +5370,7 @@ function startSubscriptions() {
   pendingStockRequestsLoaded = false;
   pendingLabelPrintRequestsLoaded = false;
   const role = profile.role;
-  if (role === "superadmin") subscribeBranches();
+  if (["superadmin", "partner"].includes(role)) subscribeBranches();
   if (role === "partner" && !profile.partnerId) {
     store.menus = []; store.stockRequests = []; store.partnerSales = [];
     toast("Akun Mitra belum terhubung dengan data mitra. Minta Admin memeriksa akun ini.", "error");
@@ -7149,7 +7161,7 @@ function renderAccountsPage() {
     : "0 akun ditemukan";
   const branchOptions = branches.map(branch => `<option value="${escapeHtml(branch.id)}">${escapeHtml(branch.name)}</option>`).join("");
   return `${pageHeading("Akun pengguna", "Buat akun dan kelola akses staf. Setiap SPV/Kasir ditempatkan pada satu cabang.", `<span class="status neutral">${integer(store.users.length)} akun</span>`)}
-    <div class="content-grid"><section class="panel">${panelHeader("Buat akun baru", "Akun dibuat oleh Admin melalui Firebase Authentication")}<form id="create-user-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" maxlength="80" required placeholder="Nama pengguna"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi awal</label><input name="password" type="password" minlength="8" required placeholder="Minimal 8 karakter"><div class="helper-text">Gunakan minimal 8 karakter. Firebase Authentication tidak menerima sandi 4 karakter; batas minimum resminya 6 karakter.</div></div><div class="form-field"><label>Role akun</label><select name="role" id="managed-user-role" required><option value="spv">SPV</option><option value="cashier">Kasir</option></select></div><div class="form-field"><label>Penempatan cabang</label><select name="branchId" required ${branches.length ? "" : "disabled"}><option value="">${branches.length ? "Pilih cabang" : "Cabang sedang dimuat…"}</option>${branchOptions}</select></div><div class="form-actions"><button class="btn btn-primary" type="submit" ${branches.length ? "" : "disabled"}>Buat akun</button></div></form></section>
+    <div class="content-grid"><section class="panel">${panelHeader("Buat akun baru", "Akun dibuat oleh Admin melalui Firebase Authentication")}<form id="create-user-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" maxlength="80" required placeholder="Nama pengguna"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi awal</label><div class="password-wrap"><input id="managed-user-password" name="password" type="password" minlength="8" required placeholder="Minimal 8 karakter"><button type="button" class="password-toggle" data-password-toggle="managed-user-password" data-password-toggle-text="true" aria-controls="managed-user-password" aria-label="Tampilkan kata sandi" aria-pressed="false">Lihat</button></div><div class="helper-text">Gunakan minimal 8 karakter. Firebase Authentication tidak menerima sandi 4 karakter; batas minimum resminya 6 karakter.</div></div><div class="form-field"><label>Role akun</label><select name="role" id="managed-user-role" required><option value="spv">SPV</option><option value="cashier">Kasir</option></select></div><div class="form-field"><label>Penempatan cabang</label><select name="branchId" required ${branches.length ? "" : "disabled"}><option value="">${branches.length ? "Pilih cabang" : "Cabang sedang dimuat…"}</option>${branchOptions}</select></div><div class="form-actions"><button class="btn btn-primary" type="submit" ${branches.length ? "" : "disabled"}>Buat akun</button></div></form></section>
     <section class="panel">${panelHeader("Hak akses tiap role", "Ringkasan pembagian kewenangan")}<div class="summary-list"><div class="summary-row"><span><strong>Superadmin pusat</strong></span><span>Pemantauan seluruh cabang</span></div><div class="summary-row"><span><strong>SPV</strong></span><span>Operasional cabang yang ditetapkan</span></div><div class="summary-row"><span><strong>Kasir</strong></span><span>POS & riwayat transaksi cabang</span></div><div class="summary-divider"></div><div class="helper-text">Akun Mitra tetap dikelola melalui menu Manajemen Mitra. Pemisahan data Mitra akan dibahas pada tahap berikutnya.</div></div></section></div>
     <section class="panel">${panelHeader("Akun terdaftar", `${integer(filteredUsers.length)} dari ${integer(store.users.length)} akun`)}<div class="table-toolbar"><input id="accounts-search" type="search" value="${escapeHtml(accountsSearchQuery)}" placeholder="Cari nama, email, role, atau cabang akun..." aria-label="Cari akun pengguna"></div><div class="table-wrap"><table><thead><tr><th>Nama / email</th><th>Role</th><th>Cabang</th><th>Terakhir ubah sandi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="table-empty">${q ? "Tidak ada akun yang cocok dengan pencarian." : "Belum ada akun lain."}</td></tr>`}</tbody></table></div><div class="pagination-row"><span class="helper-text">${showing} · Halaman ${accountsCurrentPage} dari ${pages} · 7 akun per halaman</span><div class="page-buttons"><button type="button" data-account-page="prev" ${accountsCurrentPage <= 1 ? "disabled" : ""} aria-label="Halaman sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-account-page="next" ${accountsCurrentPage >= pages ? "disabled" : ""} aria-label="Halaman berikutnya" title="Berikutnya">›</button></div></div><div class="profile-security-note" style="margin-top:13px"><strong>Catatan keamanan:</strong> Password asli tidak dapat dibaca Admin. Gunakan reset sandi atau minta staf mengganti sandi melalui Profil Saya. Penghapusan akun Mitra tetap mengikuti mekanisme yang sudah tersedia.</div></section>`;
 }
@@ -7158,7 +7170,7 @@ function renderProfilePage() {
   const name = profile.displayName || profile.name || currentUser.email || "";
   return `${pageHeading("Profil saya", "Ubah nama tampilan atau kata sandi login untuk akun ini.")}
     <div class="content-grid"><section class="panel">${panelHeader("Informasi akun", "Email login tidak dapat diubah dari halaman ini.")}
-      <form id="profile-form"><div class="form-field"><label>Nama tampilan</label><input name="displayName" required maxlength="80" value="${escapeHtml(name)}"></div><div class="form-field"><label>Email login</label><input value="${escapeHtml(currentUser.email || profile.email || "")}" disabled></div><div class="form-field"><label>Kata sandi saat ini</label><input name="currentPassword" type="password" autocomplete="current-password" placeholder="Wajib diisi jika mengganti kata sandi"></div><div class="form-field"><label>Kata sandi baru</label><input name="newPassword" type="password" minlength="8" autocomplete="new-password" placeholder="Kosongkan jika hanya mengganti nama"></div><div class="form-field"><label>Ulangi kata sandi baru</label><input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" placeholder="Ulangi kata sandi baru"></div><div class="form-actions"><button class="btn btn-primary" type="submit">Simpan perubahan</button></div></form>
+      <form id="profile-form"><div class="form-field"><label>Nama tampilan</label><input name="displayName" required maxlength="80" value="${escapeHtml(name)}"></div><div class="form-field"><label>Email login</label><input value="${escapeHtml(currentUser.email || profile.email || "")}" disabled></div><div class="form-field"><label>Kata sandi saat ini</label><div class="password-wrap"><input id="profile-current-password" name="currentPassword" type="password" autocomplete="current-password" placeholder="Wajib diisi jika mengganti kata sandi"><button type="button" class="password-toggle" data-password-toggle="profile-current-password" data-password-toggle-text="true" aria-controls="profile-current-password" aria-label="Tampilkan kata sandi" aria-pressed="false">Lihat</button></div></div><div class="form-field"><label>Kata sandi baru</label><div class="password-wrap"><input id="profile-new-password" name="newPassword" type="password" minlength="8" autocomplete="new-password" placeholder="Kosongkan jika hanya mengganti nama"><button type="button" class="password-toggle" data-password-toggle="profile-new-password" data-password-toggle-text="true" aria-controls="profile-new-password" aria-label="Tampilkan kata sandi" aria-pressed="false">Lihat</button></div></div><div class="form-field"><label>Ulangi kata sandi baru</label><div class="password-wrap"><input id="profile-confirm-password" name="confirmPassword" type="password" minlength="8" autocomplete="new-password" placeholder="Ulangi kata sandi baru"><button type="button" class="password-toggle" data-password-toggle="profile-confirm-password" data-password-toggle-text="true" aria-controls="profile-confirm-password" aria-label="Tampilkan kata sandi" aria-pressed="false">Lihat</button></div></div><div class="form-actions"><button class="btn btn-primary" type="submit">Simpan perubahan</button></div></form>
     </section><section class="panel">${panelHeader("Keamanan akun", "Informasi perubahan kredensial")}
       <div class="summary-list"><div class="summary-row"><span>Email login</span><strong>${escapeHtml(currentUser.email || "—")}</strong></div><div class="summary-row"><span>Role</span><strong>${ROLE_LABELS[profile.role]}</strong></div><div class="summary-row"><span>Perubahan sandi terakhir</span><strong>${profile.passwordChangedAt ? `${formatDate(profile.passwordChangedAt)} ${formatTime(profile.passwordChangedAt)}` : "Belum tercatat"}</strong></div></div>
       <div class="profile-security-note" style="margin-top:14px">Password tidak ditampilkan atau disimpan sebagai teks biasa. Setelah berhasil mengganti password, Admin dapat melihat nama akun dan waktu perubahan sandi di menu Akun Pengguna.</div>
@@ -7615,7 +7627,8 @@ function renderDailyStockLedger() {
       ? `Terjadwal · ${formatDate(dateFromKey(movementBusinessDate(row)))}<div class="muted">Dibuat ${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</div>`
       : `${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}`;
     const plannedBalance = isFutureSchedule ? `Rencana ${integer(row.stockAfter)} unit` : `${integer(row.stockAfter)} unit`;
-    return `<tr><td><strong>${escapeHtml(row.menuName || "Menu")}</strong><div class="muted">${escapeHtml(row.partnerName || "—")}</div></td><td><span class="status ${adjustment ? (delta < 0 ? "inactive" : "pending") : "success"}">${isFutureSchedule ? "Stok dijadwalkan" : kind}</span></td><td><strong class="${amountClass}">${amount}</strong><div class="muted">${source}</div>${editedNote}</td><td>${plannedBalance}</td><td>${escapeHtml(row.note || "—")}</td><td>${dateCell}<div class="muted">${escapeHtml(row.actorName || "")}</div></td><td>${actions}</td></tr>`;
+    const movementBranchName = row.branchName || branches.find(branch => branch.id === String(row.branchId || ""))?.name || (row.branchId === DEFAULT_BRANCH_ID ? "Cabang 1" : row.branchId || "Cabang belum tercatat");
+    return `<tr><td><strong>${escapeHtml(row.menuName || "Menu")}</strong><div class="muted">${escapeHtml(row.partnerName || "—")} · ${escapeHtml(movementBranchName)}</div></td><td><span class="status ${adjustment ? (delta < 0 ? "inactive" : "pending") : "success"}">${isFutureSchedule ? "Stok dijadwalkan" : kind}</span></td><td><strong class="${amountClass}">${amount}</strong><div class="muted">${source}</div>${editedNote}</td><td>${plannedBalance}</td><td>${escapeHtml(row.note || "—")}</td><td>${dateCell}<div class="muted">${escapeHtml(row.actorName || "")}</div></td><td>${actions}</td></tr>`;
   }).join("");
   const selectedText = formatDate(dateFromKey(selectedDate), { day: "numeric", month: "long", year: "numeric" });
   const staff = ["superadmin", "spv"].includes(profile.role);
@@ -7646,7 +7659,8 @@ function renderRequestsPage() {
   const q = requestSearchQuery.trim().toLowerCase();
   const filtered = allRequests.filter(row => {
     const menu = store.menus.find(item => item.id === row.menuId);
-    return !q || [row.partnerName, row.menuName, row.note, row.status, row.changeType,
+    const requestBranchName = row.branchName || branches.find(branch => branch.id === String(row.branchId || ""))?.name || row.branchId;
+    return !q || [row.partnerName, row.menuName, requestBranchName, row.note, row.status, row.changeType,
       menuBarcode(menu || {}), menuQrPayload(menu || {})]
       .some(value => String(value || "").toLowerCase().includes(q));
   });
@@ -7699,7 +7713,8 @@ function renderRequestsPage() {
       // tabel "Stok masuk disetujui" agar tidak ada dua tempat aksi yang berbeda.
       actions = `<span class="status ${status === "received" ? "success" : ["rejected", "voided", "expired"].includes(status) ? "inactive" : "pending"}">${stockRequestStatusLabel(status)}</span>${staffCanReceive ? "" : partnerStatus}${correctedLabel}${editAction}`;
     }
-    return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong>${requestKind}${changeDetail}${revision}</td><td>${profile.role === "partner" ? `<span class="partner-stock-positive">${integer(row.qty)} unit</span>` : `${integer(row.qty)} unit`}</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
+    const branchName = row.branchName || branches.find(branch => branch.id === String(row.branchId || ""))?.name || (row.branchId === DEFAULT_BRANCH_ID ? "Cabang 1" : row.branchId || "Cabang belum tercatat");
+    return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong><div class="muted request-extra">Cabang: ${escapeHtml(branchName)}</div>${requestKind}${changeDetail}${revision}</td><td>${profile.role === "partner" ? `<span class="partner-stock-positive">${integer(row.qty)} unit</span>` : `${integer(row.qty)} unit`}</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
   }).join("");
   const bulkToolbar = staffCanReceive && pendingRequests.length
     ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan menunggu persetujuan</span></div>`
@@ -7775,7 +7790,7 @@ function renderPartnerHome() {
     ${closingPanel}
     <section class="stats-grid partner-dashboard-stats">${statCard("Pendapatan hari ini", money(todayNetIncome), "↗", `${integer(todaySales.length)} transaksi · sudah dipotong 20%`)}${statCard("Pendapatan bersih bulan ini", money(totalSales), "◷", `${integer(sales.length)} catatan · setelah potongan 20%`)}${statCard("Produk terjual", integer(sold), "▣", "Unit produk Anda yang laku bulan ini")}${statCard("Stok tersedia", integer(stock), "▤", "Stok aktif produk Anda")}${statCard("Menu terdaftar", integer(activeMenus.length), "＋", "Menu yang terhubung dengan akun Anda")}</section>
     <section class="content-grid equal"><article class="panel">${panelHeader("Menu milik Anda", "", `<button class="panel-action" data-nav="partnerMenu">Lihat semua →</button>`)}
-      <div class="summary-list">${activeMenus.slice(0,8).map(menu=>{const soldQty=sales.reduce((sum,sale)=>sum+(sale.items||[]).filter(item=>item.menuId===menu.id).reduce((n,item)=>n+Number(item.qty||0),0),0);return `<div class="summary-row"><span>${escapeHtml(menu.name)}<small class="partner-menu-meta"><span class="partner-menu-price">${money(menu.price)}</span> · terjual <strong class="partner-menu-sold">${integer(soldQty)}</strong> bulan ini</small></span><strong>${integer(menuStockForDate(menu))} stok</strong></div>`;}).join("") || `<div class="muted">Belum ada menu yang terhubung dengan akun ini. Hubungi Admin untuk mendaftarkan menu.</div>`}</div>
+      <div class="summary-list">${activeMenus.slice(0,8).map(menu=>{const soldQty=sales.reduce((sum,sale)=>sum+(sale.items||[]).filter(item=>item.menuId===menu.id).reduce((n,item)=>n+Number(item.qty||0),0),0);return `<div class="summary-row"><span>${escapeHtml(menu.name)}<small class="partner-menu-meta"><span class="partner-menu-price">${money(menu.price)}</span> · ${escapeHtml(partnerBranchName(menu.branchId))} · terjual <strong class="partner-menu-sold">${integer(soldQty)}</strong> bulan ini</small></span><strong>${integer(menuStockForDate(menu))} stok</strong></div>`;}).join("") || `<div class="muted">Belum ada menu yang terhubung dengan akun ini. Hubungi Admin untuk mendaftarkan menu.</div>`}</div>
     </article><article class="panel">${panelHeader("Aktivitas terbaru", formatDate(dateFromKey(jakartaDateKey(new Date())), { day: "numeric", month: "long", year: "numeric" }), `<span class="status success">HARI INI</span>`)}
       <div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Produk</th><th>Unit</th><th>Pendapatan bersih</th></tr></thead><tbody>${liveSales.map(row=>`<tr><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${(row.items||[]).map(item=>escapeHtml(item.name)).join(", ")}</td><td>${integer(row.qty)}</td><td><strong>${money(partnerNetAmount(row))}</strong></td></tr>`).join("") || `<tr><td colspan="4" class="table-empty">Belum ada aktivitas penjualan produk Anda hari ini.</td></tr>`}</tbody></table></div>
     </article></section>`;
@@ -7966,9 +7981,11 @@ function renderPartnerStickerPage() {
 }
 
 function renderPartnerMenu() {
-  const ownMenus = store.menus.filter(menu => menu.deleted !== true);
-  return `${pageHeading("Menu saya", "Daftar katalog produk yang terhubung dengan akun Anda.")}
-    <section class="panel">${panelHeader("Katalog produk", `${integer(ownMenus.length)} menu terdaftar`)}<div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th></tr></thead><tbody>${ownMenus.map(menu => `<tr><td><strong>${escapeHtml(menu.name)}</strong></td><td><span class="partner-menu-price">${money(menu.price)}</span></td></tr>`).join("") || `<tr><td colspan="2" class="table-empty">Belum ada menu yang terhubung dengan akun ini.</td></tr>`}</tbody></table></div><div class="helper-text">Harga dan data menu dikelola oleh KALAP. Hubungi admin apabila ada perubahan nama atau harga.</div></section>`;
+  const ownMenus = store.menus.filter(menu => menu.deleted !== true)
+    .sort((a, b) => partnerBranchName(a.branchId).localeCompare(partnerBranchName(b.branchId), "id", { sensitivity: "base" })
+      || String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
+  return `${pageHeading("Menu saya", "Daftar katalog produk yang terhubung dengan akun Anda, dipisahkan berdasarkan cabang.")}
+    <section class="panel">${panelHeader("Katalog produk", `${integer(ownMenus.length)} menu terdaftar`)}<div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Cabang</th><th>Harga jual</th></tr></thead><tbody>${ownMenus.map(menu => `<tr><td><strong>${escapeHtml(menu.name)}</strong></td><td>${escapeHtml(partnerBranchName(menu.branchId))}</td><td><span class="partner-menu-price">${money(menu.price)}</span></td></tr>`).join("") || `<tr><td colspan="3" class="table-empty">Belum ada menu yang terhubung dengan akun ini.</td></tr>`}</tbody></table></div><div class="helper-text">Stok dan pengajuan setiap menu dipisahkan berdasarkan cabang. Harga dan data menu dikelola oleh KALAP.</div></section>`;
 }
 
 function getPartnerLiveStockRows(dateKey = jakartaDateKey(new Date())) {
@@ -8009,7 +8026,7 @@ function renderPartnerSales() {
   const rows = getPartnerLiveStockRows(today);
   return `${pageHeading("Penjualan saya", "Stok titipan hari ini yang berubah otomatis setiap ada transaksi.", `<span class="status success"><span class="live-pulse"></span> LIVE REALTIME</span>`)}
     <section class="panel">${panelHeader("Stok produk hari ini", `${integer(rows.length)} menu diajukan atau dimasukkan hari ini`, `<span class="status success">REALTIME</span>`)}
-      <div class="table-wrap"><table><thead><tr><th>Nama menu</th><th>Harga jual</th><th>Stok masuk</th><th>Terjual</th><th>Sisa stok</th><th>Status</th></tr></thead><tbody>${rows.map(row => `<tr><td><strong>${escapeHtml(row.menu.name)}</strong></td><td>${money(row.menu.price)}</td><td><span class="partner-stock-positive">${integer(row.displayedQty)} unit</span>${row.pendingQty > 0 ? `<div class="muted">${integer(row.pendingQty)} menunggu persetujuan</div>` : ""}</td><td>${integer(row.sold)} unit</td><td><strong class="partner-stock-negative">${integer(row.stock)} unit</strong></td><td><span class="status ${row.pendingQty > 0 ? "pending" : row.stock > 0 ? "success" : "inactive"}">${escapeHtml(row.status)}</span></td></tr>`).join("") || `<tr><td colspan="6" class="table-empty">Belum ada menu yang diajukan atau dimasukkan untuk hari ini.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Nama menu / cabang</th><th>Harga jual</th><th>Stok masuk</th><th>Terjual</th><th>Sisa stok</th><th>Status</th></tr></thead><tbody>${rows.map(row => `<tr><td><strong>${escapeHtml(row.menu.name)}</strong><div class="muted request-extra">Cabang: ${escapeHtml(partnerBranchName(row.menu.branchId))}</div></td><td>${money(row.menu.price)}</td><td><span class="partner-stock-positive">${integer(row.displayedQty)} unit</span>${row.pendingQty > 0 ? `<div class="muted">${integer(row.pendingQty)} menunggu persetujuan</div>` : ""}</td><td>${integer(row.sold)} unit</td><td><strong class="partner-stock-negative">${integer(row.stock)} unit</strong></td><td><span class="status ${row.pendingQty > 0 ? "pending" : row.stock > 0 ? "success" : "inactive"}">${escapeHtml(row.status)}</span></td></tr>`).join("") || `<tr><td colspan="6" class="table-empty">Belum ada menu yang diajukan atau dimasukkan untuk hari ini.</td></tr>`}</tbody></table></div>
       <div class="helper-text">Daftar ini hanya menampilkan menu yang diajukan atau menerima input stok pada hari ini. Sisa stok mengikuti penjualan POS secara realtime.</div>
     </section>`;
 }
@@ -8420,7 +8437,7 @@ function showTransactionDetail(transactionId) {
 function openManagementModal(type) {
   const root = $("#modal-root");
   if (type === "partner") {
-    root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><section class="modal"><div class="modal-head"><div><h2>Tambah mitra</h2></div><button class="modal-close" data-modal-close>×</button></div><form id="create-partner-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" required maxlength="80" autocomplete="name" placeholder="Nama lengkap mitra"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required autocomplete="username" placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi</label><input name="password" type="password" minlength="8" required autocomplete="new-password" placeholder="Minimal 8 karakter"></div><div class="form-field"><label>Bank</label><input name="bankName" required maxlength="50" placeholder="Contoh: BCA / BRI / Mandiri"></div><div class="form-field"><label>Norek</label><input name="accountNumber" required inputmode="numeric" maxlength="40" placeholder="Nomor rekening"></div><div class="form-field"><label>Nama pemilik</label><input name="accountHolder" required maxlength="80" placeholder="Nama pemilik rekening"></div><div class="form-actions"><button type="button" class="btn btn-light" data-modal-close>Batal</button><button class="btn btn-primary" type="submit">Simpan mitra</button></div></form></section></div>`;
+    root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><section class="modal"><div class="modal-head"><div><h2>Tambah mitra</h2></div><button class="modal-close" data-modal-close>×</button></div><form id="create-partner-form"><div class="form-field"><label>Nama lengkap</label><input name="displayName" required maxlength="80" autocomplete="name" placeholder="Nama lengkap mitra"></div><div class="form-field"><label>Email login</label><input name="email" type="email" required autocomplete="username" placeholder="nama@email.com"></div><div class="form-field"><label>Kata sandi</label><div class="password-wrap"><input id="create-partner-password" name="password" type="password" minlength="8" required autocomplete="new-password" placeholder="Minimal 8 karakter"><button type="button" class="password-toggle" data-password-toggle="create-partner-password" data-password-toggle-text="true" aria-controls="create-partner-password" aria-label="Tampilkan kata sandi" aria-pressed="false">Lihat</button></div></div><div class="form-field"><label>Bank</label><input name="bankName" required maxlength="50" placeholder="Contoh: BCA / BRI / Mandiri"></div><div class="form-field"><label>Norek</label><input name="accountNumber" required inputmode="numeric" maxlength="40" placeholder="Nomor rekening"></div><div class="form-field"><label>Nama pemilik</label><input name="accountHolder" required maxlength="80" placeholder="Nama pemilik rekening"></div><div class="form-actions"><button type="button" class="btn btn-light" data-modal-close>Batal</button><button class="btn btn-primary" type="submit">Simpan mitra</button></div></form></section></div>`;
     root.querySelector("#create-partner-form").addEventListener("submit", createPartnerSubmit);
 
   }
@@ -10413,21 +10430,102 @@ function closePartnerQuantityModal() {
   if (root) root.innerHTML = "";
 }
 
+function resolvePartnerMenuForBranch(sourceMenu, branchId) {
+  const targetBranchId = String(branchId || DEFAULT_BRANCH_ID);
+  const normalizeName = value => String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+  const sourceName = normalizeName(sourceMenu?.name);
+  if (!sourceName) return null;
+  const sameBranch = store.menus.filter(item => item.partnerId === profile?.partnerId
+    && String(item.branchId || DEFAULT_BRANCH_ID) === targetBranchId
+    && item.active !== false && item.deleted !== true
+    && normalizeName(item.name) === sourceName);
+  const exactSource = sameBranch.find(item => item.id === sourceMenu?.id);
+  if (exactSource) return exactSource;
+  if (sameBranch.length === 1) return sameBranch[0];
+  const sourceBarcode = String(sourceMenu?.barcode || "").trim();
+  if (sourceBarcode) {
+    const byBarcode = sameBranch.filter(item => String(item.barcode || "").trim() === sourceBarcode);
+    if (byBarcode.length === 1) return byBarcode[0];
+  }
+  const byPrice = sameBranch.filter(item => Number(item.price || 0) === Number(sourceMenu?.price || 0));
+  return byPrice.length === 1 ? byPrice[0] : null;
+}
+
+function partnerBranchName(branchId) {
+  const id = String(branchId || DEFAULT_BRANCH_ID);
+  return branches.find(branch => branch.id === id)?.name
+    || (id === DEFAULT_BRANCH_ID ? "Cabang 1" : id);
+}
+
+function partnerMenuBranchChoices(sourceMenu) {
+  const activeBranches = branches.filter(branch => branch.active !== false);
+  const choices = activeBranches.map(branch => ({
+    branch,
+    menu: resolvePartnerMenuForBranch(sourceMenu, branch.id)
+  }));
+  const sourceBranchId = String(sourceMenu?.branchId || DEFAULT_BRANCH_ID);
+  if (!choices.some(item => item.branch.id === sourceBranchId)) {
+    // Jangan tampilkan cabang yang hilang/nonaktif seolah-olah masih dapat menerima stok.
+    const sourceBranch = {
+      id: sourceBranchId,
+      name: sourceBranchId === DEFAULT_BRANCH_ID ? "Cabang 1" : sourceBranchId,
+      active: false
+    };
+    choices.unshift({ branch: sourceBranch, menu: null });
+  }
+  return choices;
+}
+
 function openPartnerQuantityModal(kind, menuId) {
   if (profile?.role !== "partner" || !profile.partnerId) return toast("Fitur ini hanya tersedia untuk akun Mitra.", "error");
   const menu = store.menus.find(item => item.id === String(menuId)
     && item.partnerId === profile.partnerId && item.active !== false && item.deleted !== true);
   if (!menu) return toast("Menu tidak ditemukan atau bukan milik akun Mitra Anda.", "error");
+  if (kind !== "sticker" && !branchesLoaded) return toast("Daftar cabang masih dimuat. Silakan pilih menu kembali beberapa saat lagi.", "info");
   const isSticker = kind === "sticker";
   const max = isSticker ? 500 : 100000;
   const title = isSticker ? "Ajukan cetak stiker" : "Ajukan stok masuk";
   const label = isSticker ? "Jumlah stiker yang ingin dicetak" : "Jumlah stok yang ingin diajukan";
   const submitLabel = isSticker ? "Ajukan cetak stiker" : "Kirim pengajuan stok";
+  const branchChoices = isSticker ? [] : partnerMenuBranchChoices(menu);
+  const currentBranchId = String(menu.branchId || DEFAULT_BRANCH_ID);
+  const availableBranchChoices = branchChoices.filter(choice => choice.branch.active !== false && Boolean(choice.menu));
+  if (!isSticker && !availableBranchChoices.length) {
+    return toast("Menu ini belum terhubung dengan cabang aktif. Hubungi Admin untuk mendaftarkan menu pada cabang tujuan.", "error");
+  }
+  const selectedBranchChoice = !isSticker
+    ? (availableBranchChoices.find(choice => choice.branch.id === currentBranchId) || availableBranchChoices[0])
+    : null;
+  const initialMenu = selectedBranchChoice?.menu || menu;
+  const branchOptions = branchChoices.map(choice => {
+    const branchName = String(choice.branch.name || choice.branch.id);
+    const available = choice.branch.active !== false && Boolean(choice.menu);
+    const isSelected = available && choice.branch.id === selectedBranchChoice?.branch.id;
+    const unavailableLabel = choice.branch.active === false ? " — cabang nonaktif" : " — menu belum terdaftar";
+    return `<option value="${escapeHtml(choice.branch.id)}" data-menu-id="${escapeHtml(choice.menu?.id || "")}" ${isSelected ? "selected" : ""} ${available ? "" : "disabled"}>${escapeHtml(branchName)}${available ? "" : unavailableLabel}</option>`;
+  }).join("");
+  const branchField = !isSticker ? `<div class="form-field"><label for="partner-quantity-branch">Cabang tujuan stok</label><select id="partner-quantity-branch" name="branchId" required>${branchOptions}</select><small class="helper-text">Jumlah yang diajukan hanya masuk ke cabang yang dipilih. Cabang yang belum memiliki menu ini tidak dapat dipilih.</small></div>` : "";
   const root = $("#modal-root");
-  root.innerHTML = `<div class="modal-backdrop partner-quantity-backdrop" data-partner-quantity-backdrop><section class="modal partner-quantity-modal" role="dialog" aria-modal="true" aria-labelledby="partner-quantity-title"><div class="modal-head"><div><h2 id="partner-quantity-title">${title}</h2><p>Pastikan nama menu yang dipilih sudah benar.</p></div><button type="button" class="modal-close" data-partner-quantity-close aria-label="Tutup">×</button></div><div class="partner-quantity-menu-confirm"><small>Menu yang dipilih</small><strong>${escapeHtml(menu.name || "Menu")}</strong><span>${money(menu.price || 0)}</span></div><form id="partner-quantity-form" data-menu-id="${escapeHtml(menu.id)}" data-kind="${isSticker ? "sticker" : "stock"}"><div class="form-field"><label for="partner-quantity-input">${label}</label><input id="partner-quantity-input" name="qty" type="number" min="1" max="${max}" step="1" inputmode="numeric" placeholder="Masukkan jumlah" required></div><div class="form-actions"><button type="button" class="btn btn-light" data-partner-quantity-close>Batal</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></section></div>`;
+  root.innerHTML = `<div class="modal-backdrop partner-quantity-backdrop" data-partner-quantity-backdrop><section class="modal partner-quantity-modal" role="dialog" aria-modal="true" aria-labelledby="partner-quantity-title"><div class="modal-head"><div><h2 id="partner-quantity-title">${title}</h2><p>Pastikan nama menu dan cabang tujuan sudah benar.</p></div><button type="button" class="modal-close" data-partner-quantity-close aria-label="Tutup">×</button></div><div class="partner-quantity-menu-confirm"><small>Menu yang dipilih</small><strong>${escapeHtml(initialMenu.name || "Menu")}</strong><span>${money(initialMenu.price || 0)}</span></div><form id="partner-quantity-form" data-menu-id="${escapeHtml(initialMenu.id)}" data-kind="${isSticker ? "sticker" : "stock"}"><div class="form-field"><label for="partner-quantity-input">${label}</label><input id="partner-quantity-input" name="qty" type="number" min="1" max="${max}" step="1" inputmode="numeric" placeholder="Masukkan jumlah" required></div>${branchField}<div class="form-actions"><button type="button" class="btn btn-light" data-partner-quantity-close>Batal</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></section></div>`;
   root.querySelectorAll("[data-partner-quantity-close]").forEach(button => button.addEventListener("click", closePartnerQuantityModal));
   root.querySelector("[data-partner-quantity-backdrop]")?.addEventListener("click", event => {
     if (event.target === event.currentTarget) closePartnerQuantityModal();
+  });
+  const branchSelect = root.querySelector("#partner-quantity-branch");
+  branchSelect?.addEventListener("change", () => {
+    const option = branchSelect.selectedOptions[0];
+    const targetMenuId = String(option?.dataset.menuId || "");
+    const targetMenu = store.menus.find(item => item.id === targetMenuId && item.partnerId === profile?.partnerId);
+    const form = root.querySelector("#partner-quantity-form");
+    const submit = form?.querySelector('[type="submit"]');
+    if (!targetMenu) {
+      if (submit) submit.disabled = true;
+      return toast("Menu untuk cabang tersebut belum tersedia. Daftarkan menu yang sama pada cabang tujuan terlebih dahulu.", "error");
+    }
+    form.dataset.menuId = targetMenu.id;
+    if (submit) submit.disabled = false;
+    const priceNode = root.querySelector(".partner-quantity-menu-confirm span");
+    if (priceNode) priceNode.textContent = money(targetMenu.price || 0);
   });
   root.querySelector("#partner-quantity-form")?.addEventListener("submit", isSticker ? partnerStickerSubmit : stockRequestSubmit);
   requestAnimationFrame(() => root.querySelector("#partner-quantity-input")?.focus());
@@ -10439,9 +10537,11 @@ async function stockRequestSubmit(event) {
   const form = event.currentTarget;
   const button = form.querySelector('[type="submit"]');
   const menuId = String(form.dataset.menuId || "");
+  const branchId = String(form.elements.branchId?.value || "").trim();
   const qty = Number(form.elements.qty?.value);
   const menu = store.menus.find(item => item.id === menuId && item.partnerId === profile.partnerId && item.active !== false && item.deleted !== true);
   if (!menu) return toast("Menu tidak ditemukan atau bukan milik akun Mitra Anda.", "error");
+  if (!branchId || String(menu.branchId || DEFAULT_BRANCH_ID) !== branchId) return toast("Pilih cabang yang memiliki menu tersebut sebelum mengirim pengajuan.", "error");
   if (!Number.isInteger(qty) || qty < 1 || qty > 100000) return toast("Jumlah stok harus berupa angka bulat 1–100.000.", "error");
   const todayKey = jakartaDateKey(new Date());
   const hasManualStockToday = (Array.isArray(menu.manualStockInputDates) && menu.manualStockInputDates.map(String).includes(todayKey))
@@ -10455,7 +10555,7 @@ async function stockRequestSubmit(event) {
 
   setBusy(button, true, "Mengirim pengajuan...");
   try {
-    await callApi("createStockRequest", { menuId: menu.id, qty });
+    await callApi("createStockRequest", { menuId: menu.id, qty, branchId });
     const todayKey = jakartaDateKey(new Date());
     if (stockDailyDateKey !== todayKey) {
       stockDailyDateKey = todayKey;
@@ -10465,7 +10565,8 @@ async function stockRequestSubmit(event) {
       requestSearchQuery = "";
       subscribeStockDailyDate(todayKey);
     }
-    toast(`${integer(qty)} unit ${menu.name} berhasil diajukan ke tim KALAP.`, "success");
+    const selectedBranchName = branches.find(item => item.id === branchId)?.name || branchId;
+    toast(`${integer(qty)} unit ${menu.name} berhasil diajukan ke ${selectedBranchName}.`, "success");
     closePartnerQuantityModal();
     renderPage();
   } catch (error) {
@@ -10486,11 +10587,16 @@ async function acceptStockRequest(requestId, button) {
   const request = store.stockRequests.find(item => item.id === requestKey);
   if (!request || (!["pending", "revised"].includes(request.status)
     && !(profile?.role === "superadmin" && request.status === "expired"))) return;
+  const requestMenu = store.menus.find(menu => menu.id === request.menuId);
+  const targetBranchId = String(request.branchId || requestMenu?.branchId || DEFAULT_BRANCH_ID);
+  if (profile?.role === "superadmin" && effectiveBranchId() !== targetBranchId) {
+    return toast(`Pilih workspace ${partnerBranchName(targetBranchId)} terlebih dahulu untuk menerima pengajuan ini.`, "info");
+  }
   activeStockApprovalIds.add(requestKey);
   setBusy(button, true, "Menyimpan...");
   try {
     const result = await callApi("receiveStock", {
-      menuId: request.menuId, qty: Number(request.qty),
+      menuId: request.menuId, qty: Number(request.qty), branchId: request.branchId || store.menus.find(menu => menu.id === request.menuId)?.branchId || DEFAULT_BRANCH_ID,
       note: `Penerimaan pengajuan mitra ${request.partnerName || ""}`, requestId
     });
     if ($("#manual-stock-input-form")) $("#modal-root").innerHTML = "";
@@ -10520,6 +10626,16 @@ async function acceptAllStockRequests(button) {
     renderPage();
     return toast("Tidak ada pengajuan yang menunggu persetujuan.", "info");
   }
+  if (profile?.role === "superadmin") {
+    const activeBranchId = effectiveBranchId();
+    const hasCrossBranchRequest = requests.some(request => {
+      const menu = store.menus.find(item => item.id === request.menuId);
+      return String(request.branchId || menu?.branchId || DEFAULT_BRANCH_ID) !== String(activeBranchId || "");
+    });
+    if (hasCrossBranchRequest) {
+      return toast("Pilih workspace cabang yang sesuai sebelum menyetujui pengajuan stok.", "info");
+    }
+  }
   requestBulkApprovalRunning = true;
   const checkbox = $("#request-select-all");
   if (checkbox) checkbox.disabled = true;
@@ -10543,6 +10659,7 @@ async function acceptAllStockRequests(button) {
         await callApi("receiveStock", {
           menuId: request.menuId,
           qty: Number(request.qty),
+          branchId: request.branchId || store.menus.find(menu => menu.id === request.menuId)?.branchId || DEFAULT_BRANCH_ID,
           note: `Penerimaan pengajuan mitra ${request.partnerName || ""}`,
           requestId: request.id
         });
@@ -10922,8 +11039,8 @@ function renderStockRequestForm() {
     : [...new Set([1, Math.max(2, partnerStockRequestCurrentPage - 1), partnerStockRequestCurrentPage, Math.min(pages - 1, partnerStockRequestCurrentPage + 1), pages])].sort((a, b) => a - b);
   const numberedButtons = pageNumbers.map((page, index) => `${index && page - pageNumbers[index - 1] > 1 ? '<span class="page-ellipsis">…</span>' : ""}<button type="button" class="${page === partnerStockRequestCurrentPage ? "active-page" : ""}" data-partner-stock-page-number="${page}" aria-current="${page === partnerStockRequestCurrentPage ? "page" : "false"}">${page}</button>`).join("");
   const pagination = ownMenus.length > partnerStockRequestPageSize ? `<div class="pagination-row"><span class="helper-text">${integer(ownMenus.length)} menu · halaman ${partnerStockRequestCurrentPage} dari ${pages} · ${partnerStockRequestPageSize} menu per halaman</span><div class="page-buttons"><button type="button" data-partner-stock-page="prev" ${partnerStockRequestCurrentPage <= 1 ? "disabled" : ""} aria-label="Sebelumnya" title="Sebelumnya">‹</button>${numberedButtons}<button type="button" data-partner-stock-page="next" ${partnerStockRequestCurrentPage >= pages ? "disabled" : ""} aria-label="Berikutnya" title="Berikutnya">›</button></div></div>` : "";
-  return `<section class="panel" style="margin-bottom:15px">${panelHeader("Ajukan stok", "Ketuk nama menu untuk memasukkan jumlah stok yang ingin diajukan.")}
-    ${ownMenus.length ? `<div class="partner-action-menu-grid">${visibleMenus.map(menu => `<button type="button" class="partner-action-menu" data-partner-stock-menu="${escapeHtml(menu.id)}"><span class="partner-action-menu-copy"><strong class="partner-action-menu-name">${escapeHtml(menu.name || "Menu")}</strong><small class="partner-action-menu-meta">${money(menu.price || 0)}</small></span><span class="partner-action-menu-cta">Pilih menu <span aria-hidden="true">›</span></span></button>`).join("")}</div>${pagination}` : `<div class="table-empty">Belum ada menu aktif yang terdaftar untuk akun ini.</div>`}
+  return `<section class="panel" style="margin-bottom:15px">${panelHeader("Ajukan stok", "Pilih menu dan jumlah, lalu tentukan cabang tujuan pada formulir berikutnya.")}
+    ${ownMenus.length ? `<div class="partner-action-menu-grid">${visibleMenus.map(menu => { const menuBranchId = String(menu.branchId || DEFAULT_BRANCH_ID); const menuBranchName = branches.find(branch => branch.id === menuBranchId)?.name || (menuBranchId === DEFAULT_BRANCH_ID ? "Cabang 1" : menuBranchId); return `<button type="button" class="partner-action-menu" data-partner-stock-menu="${escapeHtml(menu.id)}"><span class="partner-action-menu-copy"><strong class="partner-action-menu-name">${escapeHtml(menu.name || "Menu")}</strong><small class="partner-action-menu-meta">${money(menu.price || 0)} · ${escapeHtml(menuBranchName)}</small></span><span class="partner-action-menu-cta">Pilih menu <span aria-hidden="true">›</span></span></button>`; }).join("")}</div>${pagination}` : `<div class="table-empty">Belum ada menu aktif yang terdaftar untuk akun ini.</div>`}
   </section>`;
 }
 
@@ -10959,7 +11076,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.6", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.8", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -10990,18 +11107,28 @@ $("#login-form").addEventListener("submit", async event => {
   catch(error){setOperationLoading(false);toast(friendlyError(error),"error");}
   finally{setBusy(button,false);}
 });
-$("#toggle-password").addEventListener("click",()=>{
-  const field=$("#login-password");
-  const button=$("#toggle-password");
-  const icon=$("#password-eye-icon");
-  const shown=field.type==="text";
-  field.type=shown?"password":"text";
-  button.setAttribute("aria-label", shown ? "Tampilkan kata sandi" : "Sembunyikan kata sandi");
-  button.setAttribute("title", shown ? "Tampilkan kata sandi" : "Sembunyikan kata sandi");
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-password-toggle]");
+  if (!button) return;
+  const fieldId = String(button.dataset.passwordToggle || "");
+  const field = fieldId ? document.getElementById(fieldId) : null;
+  if (!field || field.disabled) return;
+  const shown = field.type === "text";
+  field.type = shown ? "password" : "text";
+  const nextLabel = shown ? "Tampilkan kata sandi" : "Sembunyikan kata sandi";
+  button.setAttribute("aria-label", nextLabel);
+  button.setAttribute("title", nextLabel);
   button.setAttribute("aria-pressed", String(!shown));
-  icon.innerHTML = shown
-    ? '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'
-    : '<path d="m3 3 18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a16.5 16.5 0 0 1-3.1 3.9M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1.1 0 2.1-.2 3-.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>';
+  if (button.dataset.passwordToggleText === "true") {
+    button.textContent = shown ? "Lihat" : "Sembunyikan";
+  }
+  const icon = button.querySelector("svg");
+  if (icon) {
+    icon.innerHTML = shown
+      ? '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'
+      : '<path d="m3 3 18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a16.5 16.5 0 0 1-3.1 3.9M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1.1 0 2.1-.2 3-.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>';
+  }
+  field.focus({ preventScroll: true });
 });
 $("#logout-btn").addEventListener("click",async()=>{saveRememberMePreference(false);if(auth)await signOut(auth);});
 $("#mobile-menu-btn").addEventListener("click",toggleSidebarDrawer);
