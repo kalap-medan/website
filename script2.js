@@ -1589,8 +1589,9 @@ async function callApi(name, payload = {}) {
     const requestedQty = Number(payload.qty);
     if (!menuId || !Number.isInteger(requestedQty) || requestedQty < 1 || requestedQty > 100000) throw new Error("Jumlah stok tidak valid.");
     // Input manual tetap menjalankan sinkronisasi harian seperti sebelumnya.
-    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog; rekonstruksi
-    // saldo lama dilakukan hanya untuk satu menu dan cabang di dalam transaksi.
+    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog. Jika saldo
+    // menu belum sesuai tanggal berjalan, ledger satu menu/cabang diambil dari
+    // server sebelum transaksi; dokumen menu tetap divalidasi di dalam transaksi.
     if (!isFutureSchedule && !requestId) {
       stockPhase = "menyelaraskan saldo stok mitra hari berjalan dari catatan pergerakan";
       await rolloverPartnerStocksForDate(businessDate);
@@ -1598,12 +1599,77 @@ async function callApi(name, payload = {}) {
       await expireStaleStockRequestsForDate(businessDate);
     }
     if (isFutureSchedule && requestId) throw new Error("Pengajuan Mitra hanya dapat disetujui pada tanggal pengajuan. Untuk tanggal mendatang, gunakan input manual.");
-    // Persetujuan tidak lagi bergantung pada listener realtime yang dapat tertunda
-    // saat koneksi berganti atau workspace cabang berubah. Jika saldo menu belum
-    // ditandai untuk tanggal ini, ledger dibaca secara terarah di dalam transaksi.
+    // Persetujuan tidak bergantung pada listener realtime. Query ledger dilakukan
+    // dengan getDocsFromServer sebelum transaksi; transaksi kemudian membaca ulang
+    // dokumen menu sebagai pemeriksaan konflik sebelum saldo dan status ditulis.
     const menuRef = doc(db, "menus", menuId);
     const lockRef = doc(db, "stockRequestLocks", menuId);
     const movementRef = doc(collection(db, "stockMovements"));
+
+    // Firestore Web SDK Transaction.get() hanya menerima DocumentReference,
+    // bukan Query. Ambil query ledger/jadwal dari server sebelum transaksi.
+    // Dokumen menu tetap dibaca di dalam transaksi sebagai titik konflik:
+    // seluruh operasi stok juga memperbarui dokumen menu, sehingga perubahan
+    // bersamaan membuat transaksi diulang dan saldo terbaru dipakai.
+    let preparedLedgerRows = null;
+    let preparedScheduledRows = null;
+
+    if (isFutureSchedule) {
+      stockPhase = "membaca jadwal stok cabang terpilih dari server";
+      const scheduledMovementsQuery = branchQueryForBranch(
+        "stockMovements", requestedBranchId,
+        where("businessDate", "==", businessDate),
+        limit(10000)
+      );
+      const scheduledMovementsSnap = await getDocsFromServer(scheduledMovementsQuery);
+      if (scheduledMovementsSnap.size >= 10000) {
+        throw new Error("Catatan jadwal stok untuk cabang ini melebihi batas pemeriksaan aman. Input dibatalkan agar saldo tidak salah hitung.");
+      }
+      preparedScheduledRows = scheduledMovementsSnap.docs.map(item => ({ id: item.id, ...item.data() }));
+    } else if (requestId) {
+      stockPhase = "memeriksa tanggal saldo menu dari server";
+      const preflightMenuSnap = await getDocFromServer(menuRef);
+      if (!preflightMenuSnap.exists()) throw new Error("Menu tidak ditemukan.");
+      const preflightMenu = preflightMenuSnap.data();
+
+      if (isPartnerStockMenu(preflightMenu)
+        && String(preflightMenu.stockBusinessDate || "") !== businessDate) {
+        stockPhase = "membaca ledger menu dan cabang terpilih dari server sebelum transaksi";
+        const ledgerStart = dateFromKey(businessDate);
+        const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
+        const movementByBusinessDateQuery = branchQueryForBranch(
+          "stockMovements", requestedBranchId,
+          where("menuId", "==", menuId),
+          where("businessDate", "==", businessDate),
+          limit(10000)
+        );
+        const movementByCreatedAtQuery = branchQueryForBranch(
+          "stockMovements", requestedBranchId,
+          where("menuId", "==", menuId),
+          where("createdAt", ">=", Timestamp.fromDate(ledgerStart)),
+          where("createdAt", "<", Timestamp.fromDate(ledgerEnd)),
+          orderBy("createdAt", "desc"),
+          limit(10000)
+        );
+        const [movementByBusinessDateSnap, movementByCreatedAtSnap] = await Promise.all([
+          getDocsFromServer(movementByBusinessDateQuery),
+          getDocsFromServer(movementByCreatedAtQuery)
+        ]);
+        if (movementByBusinessDateSnap.size >= 10000 || movementByCreatedAtSnap.size >= 10000) {
+          throw new Error("Catatan pergerakan untuk menu ini melebihi batas pemeriksaan aman. Penerimaan dibatalkan agar saldo tidak salah hitung.");
+        }
+        const movementRowsById = new Map();
+        for (const movementSnap of [movementByBusinessDateSnap, movementByCreatedAtSnap]) {
+          movementSnap.docs.forEach(item => movementRowsById.set(item.id, {
+            id: item.id,
+            ...item.data()
+          }));
+        }
+        preparedLedgerRows = [...movementRowsById.values()].filter(row =>
+          movementBelongsToBusinessDate(row, businessDate));
+      }
+    }
+
     if (!requestId) {
       stockPhase = "memeriksa pengajuan lain untuk menu yang dipilih";
       // Pengajuan yang menunggu pada tanggal target tetap mencegah stok ganda.
@@ -1616,12 +1682,10 @@ async function callApi(name, payload = {}) {
       ? "menyimpan jadwal stok mendatang"
       : "menyimpan saldo menu dan catatan stok masuk";
     return await runTransaction(db, async tx => {
-      const reads = [tx.get(closingRef), tx.get(menuRef), tx.get(lockRef)];
-      const scheduledMovementsQuery = isFutureSchedule
-        ? branchQuery("stockMovements", where("businessDate", "==", businessDate), limit(10000))
-        : null;
-      if (scheduledMovementsQuery) reads.push(tx.get(scheduledMovementsQuery));
-      const [closingSnap, menuSnap, lockSnap, scheduledMovementsSnap] = await Promise.all(reads);
+      // Semua tx.get di blok ini harus berupa DocumentReference.
+      const [closingSnap, menuSnap, lockSnap] = await Promise.all([
+        tx.get(closingRef), tx.get(menuRef), tx.get(lockRef)
+      ]);
       if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(String(closingSnap.data().status || ""))
         && !isSuperadminActor) {
         throw new Error("Closing harian sudah dilakukan. Input stok baru tersedia setelah tanggal closing dibuka.");
@@ -1691,46 +1755,17 @@ async function callApi(name, payload = {}) {
       }
       let stockBefore;
       if (isFutureSchedule) {
-        const scheduledRows = (scheduledMovementsSnap?.docs || []).map(item => item.data())
+        const scheduledRows = (preparedScheduledRows || [])
           .filter(row => String(row.menuId || "") === menuId && movementBusinessDate(row) === businessDate);
         stockBefore = Math.max(0, scheduledRows.reduce((sum, row) => sum + movementStockDelta(row), 0));
       } else {
         if (requestId && isPartnerStockMenu(menu)
           && String(menu.stockBusinessDate || "") !== businessDate) {
-          stockPhase = "membaca ledger menu dan cabang terpilih di dalam transaksi";
-          const ledgerStart = dateFromKey(businessDate);
-          const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
-          const movementByBusinessDateQuery = branchQueryForBranch(
-            "stockMovements", requestedBranchId,
-            where("menuId", "==", menuId),
-            where("businessDate", "==", businessDate),
-            limit(10000)
-          );
-          const movementByCreatedAtQuery = branchQueryForBranch(
-            "stockMovements", requestedBranchId,
-            where("menuId", "==", menuId),
-            where("createdAt", ">=", Timestamp.fromDate(ledgerStart)),
-            where("createdAt", "<", Timestamp.fromDate(ledgerEnd)),
-            orderBy("createdAt", "desc"),
-            limit(10000)
-          );
-          const [movementByBusinessDateSnap, movementByCreatedAtSnap] = await Promise.all([
-            tx.get(movementByBusinessDateQuery),
-            tx.get(movementByCreatedAtQuery)
-          ]);
-          if (movementByBusinessDateSnap.size >= 10000 || movementByCreatedAtSnap.size >= 10000) {
-            throw new Error("Catatan pergerakan untuk menu ini melebihi batas pemeriksaan aman. Penerimaan dibatalkan agar saldo tidak salah hitung.");
+          stockPhase = "memvalidasi ledger menu dan cabang terpilih dengan transaksi";
+          if (!Array.isArray(preparedLedgerRows)) {
+            throw new Error("Tanggal saldo menu berubah ketika pengajuan sedang diproses. Muat ulang pengajuan lalu coba terima kembali.");
           }
-          const movementRowsById = new Map();
-          for (const movementSnap of [movementByBusinessDateSnap, movementByCreatedAtSnap]) {
-            movementSnap.docs.forEach(item => movementRowsById.set(item.id, {
-              id: item.id,
-              ...item.data()
-            }));
-          }
-          const menuMovementRows = [...movementRowsById.values()].filter(row =>
-            movementBelongsToBusinessDate(row, businessDate));
-          const ledgerBalance = menuMovementRows.reduce((sum, row) => {
+          const ledgerBalance = preparedLedgerRows.reduce((sum, row) => {
             const delta = movementStockDelta(row);
             if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(sum + delta)) {
               throw new Error("Catatan ledger memiliki jumlah yang tidak valid. Penerimaan dibatalkan agar saldo tidak berubah keliru.");
