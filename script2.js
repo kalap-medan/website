@@ -1635,38 +1635,23 @@ async function callApi(name, payload = {}) {
       if (isPartnerStockMenu(preflightMenu)
         && String(preflightMenu.stockBusinessDate || "") !== businessDate) {
         stockPhase = "membaca ledger menu dan cabang terpilih dari server sebelum transaksi";
-        const ledgerStart = dateFromKey(businessDate);
-        const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
-        const movementByBusinessDateQuery = branchQueryForBranch(
+        // Hindari query rentang createdAt di tahap penerimaan karena kombinasi
+        // branchId + menuId + rentang tanggal membutuhkan composite index yang
+        // harus aktif di proyek Firebase. Dua filter kesetaraan ini dapat
+        // memakai index merging single-field Firestore; tanggal bisnis disaring
+        // lokal setelah data menu/cabang yang tepat diambil dari server.
+        const movementLedgerQuery = branchQueryForBranch(
           "stockMovements", requestedBranchId,
           where("menuId", "==", menuId),
-          where("businessDate", "==", businessDate),
           limit(10000)
         );
-        const movementByCreatedAtQuery = branchQueryForBranch(
-          "stockMovements", requestedBranchId,
-          where("menuId", "==", menuId),
-          where("createdAt", ">=", Timestamp.fromDate(ledgerStart)),
-          where("createdAt", "<", Timestamp.fromDate(ledgerEnd)),
-          orderBy("createdAt", "desc"),
-          limit(10000)
-        );
-        const [movementByBusinessDateSnap, movementByCreatedAtSnap] = await Promise.all([
-          getDocsFromServer(movementByBusinessDateQuery),
-          getDocsFromServer(movementByCreatedAtQuery)
-        ]);
-        if (movementByBusinessDateSnap.size >= 10000 || movementByCreatedAtSnap.size >= 10000) {
-          throw new Error("Catatan pergerakan untuk menu ini melebihi batas pemeriksaan aman. Penerimaan dibatalkan agar saldo tidak salah hitung.");
+        const movementLedgerSnap = await getDocsFromServer(movementLedgerQuery);
+        if (movementLedgerSnap.size >= 10000) {
+          throw new Error("Catatan ledger untuk menu ini melebihi 9.999 pergerakan. Penerimaan dibatalkan agar saldo tidak salah hitung.");
         }
-        const movementRowsById = new Map();
-        for (const movementSnap of [movementByBusinessDateSnap, movementByCreatedAtSnap]) {
-          movementSnap.docs.forEach(item => movementRowsById.set(item.id, {
-            id: item.id,
-            ...item.data()
-          }));
-        }
-        preparedLedgerRows = [...movementRowsById.values()].filter(row =>
-          movementBelongsToBusinessDate(row, businessDate));
+        preparedLedgerRows = movementLedgerSnap.docs
+          .map(item => ({ id: item.id, ...item.data() }))
+          .filter(row => movementBelongsToBusinessDate(row, businessDate));
       }
     }
 
