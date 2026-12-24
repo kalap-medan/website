@@ -97,8 +97,10 @@ input::placeholder, textarea::placeholder { color: #adb5ad; }
 .nav-link:hover { color: #fff; background: rgba(255,255,255,.055); }
 .nav-link.active { color: var(--accent); background: rgba(199,236,105,.1); }
 .branch-nav-wrap { display:grid; gap:4px; }
-.branch-nav-toggle { width:100%; }
-.branch-chevron { margin-left:auto; color:#879187; font-size:13px; }
+.branch-nav-toggle { width:100%; color:#FFFFFF !important; }
+.branch-nav-toggle .nav-link-label, .branch-nav-toggle .branch-chevron { color:#FFFFFF !important; }
+.branch-nav-toggle:hover, .branch-nav-toggle.active { color:#FFFFFF !important; }
+.branch-chevron { margin-left:auto; color:#FFFFFF; font-size:13px; }
 .branch-nav-list { display:grid; gap:3px; margin:0 0 5px 12px; padding:5px 0 5px 11px; border-left:1px solid rgba(255,255,255,.13); }
 .branch-nav-row { display:flex; align-items:center; gap:3px; min-width:0; }
 .branch-nav-option { display:flex; align-items:center; gap:9px; flex:1; width:100%; min-width:0; border:0; border-radius:8px; background:transparent; color:#fff; padding:9px 10px; text-align:left; font-size:11px; font-weight:600; }
@@ -1616,6 +1618,7 @@ function beginDestructiveMutation() { destructiveMutationStartedAt = Date.now();
 const directoryPageSize = 12;
 const closingPageSize = 10;
 let closingSummariesUnsubscriber = null;
+let closingSummariesPendingKey = "";
 let partnerClosingUnsubscriber = null;
 let todayClosingUnsubscriber = null;
 let posSearchQuery = "";
@@ -2617,7 +2620,11 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "createMenu") {
-    requireRole("superadmin", "spv");
+    requireRole("superadmin");
+    if (selectedBranchId) throw new Error("Kembali ke halaman pusat untuk menambahkan menu baru.");
+    const branchId = String(payload.branchId || "").trim();
+    const targetBranch = branches.find(item => item.id === branchId && item.active !== false);
+    if (!branchId || !targetBranch) throw new Error("Pilih cabang aktif sebelum mendaftarkan menu.");
     const partnerId = String(payload.partnerId || "");
     const partnerSnap = await getDoc(doc(db, "partners", partnerId));
     if (!partnerSnap.exists() || partnerSnap.data().active === false) throw new Error("Mitra tidak ditemukan atau tidak aktif.");
@@ -2641,7 +2648,7 @@ async function callApi(name, payload = {}) {
     if (!barcodeValue) throw new Error("Kode barcode unik gagal dibuat. Silakan simpan menu sekali lagi.");
     const createdAt = serverTimestamp();
     await setDoc(menuRef, {
-      name: nameValue, partnerId, partnerName: partner.name, category: "Lainnya",
+      branchId, name: nameValue, partnerId, partnerName: partner.name, category: "Lainnya",
       price, stock: 0, stockBusinessDate: jakartaDateKey(new Date()), active: true, barcode: barcodeValue,
       createdAt, createdBy: actorUid, updatedAt: createdAt
     });
@@ -4323,7 +4330,7 @@ async function updateDailyCacheRows(cacheName, rows) {
   if (!existing) return false;
   return writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey, existing.lastSyncAt, ownerBranchId);
 }
-function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, cacheName, onRows, buildDeltaQueries) {
+function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, cacheName, onRows, buildDeltaQueries, onQueryError = onDataError) {
   const ownerUid = profile?.uid;
   const ownerRole = profile?.role;
   const ownerBranchId = effectiveBranchId() || "all";
@@ -4356,7 +4363,7 @@ function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, 
         if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
           writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey, Date.now() - 5000, ownerBranchId);
         }
-      }, error => { if (isCurrent()) onDataError(error); }));
+      }, error => { if (isCurrent()) onQueryError(error); }));
       return;
     }
 
@@ -4385,7 +4392,7 @@ function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, 
         if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
           writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey, Date.now() - 5000, ownerBranchId);
         }
-      }, fallbackError => { if (isCurrent()) onDataError(fallbackError); }));
+      }, fallbackError => { if (isCurrent()) onQueryError(fallbackError); }));
     };
     const mergedRows = () => {
       const merged = new Map(cachedRows.map(row => [row.id, row]));
@@ -4418,10 +4425,11 @@ function startDailyCachedCollectionSubscription(targetUnsubscribers, fullQuery, 
       if (!isCurrent()) return;
       const rows = rowsFromSnapshot(snapshot);
       onRows(rows, { cached: false, fromCache: snapshot.metadata?.fromCache === true, source: "full-fallback" });
-      if (snapshot.metadata?.fromCache !== true && periodKey === jakartaCachePeriodKey(new Date())) {
-        writeDailyCache(cacheName, rows, ownerUid, ownerRole, periodKey, Date.now() - 5000, ownerBranchId);
+      const fallbackPeriodKey = jakartaCachePeriodKey(new Date());
+      if (snapshot.metadata?.fromCache !== true) {
+        writeDailyCache(cacheName, rows, ownerUid, ownerRole, fallbackPeriodKey, Date.now() - 5000, ownerBranchId);
       }
-    }, error => { if (isCurrent()) onDataError(error); }));
+    }, error => { if (isCurrent()) onQueryError(error); }));
   });
 }
 function resetStore() {
@@ -4626,7 +4634,7 @@ function subscribeBranches() {
       }
     }
     renderNav();
-    if (["dashboard", "accounts"].includes(activePage)) renderPage();
+    if (["dashboard", "accounts", "newMenu"].includes(activePage)) renderPage();
   }, onDataError);
   unsubscribers.push(unsubscribe);
 }
@@ -4971,7 +4979,7 @@ function subscribeTodayClosing(dateKey = jakartaDateKey(new Date())) {
   todayClosingUnsubscriber = onSnapshot(doc(db, "dailyClosings", dateKey), snap => {
     store.todayClosing = snap.exists() ? { id: snap.id, ...snap.data() } : null;
     renderIfPage("pos", "stock", "partnerHome", "partnerMenu", "requests");
-  }, onDataError);
+  }, onDataErrorFor("Header closing tanggal berjalan"));
 }
 
 function subscribePartnerDailySummary(dateKey = jakartaDateKey(new Date())) {
@@ -4985,19 +4993,42 @@ function subscribePartnerDailySummary(dateKey = jakartaDateKey(new Date())) {
   }, onDataError);
 }
 
-function subscribeClosingSummaries(dateKey = selectedClosingDateKey) {
-  if (!profile || !["superadmin", "spv"].includes(profile.role) || !dateKey) return;
-  if (closingSummariesUnsubscriber && closingSummariesDateKey === String(dateKey)) return;
+async function subscribeClosingSummaries(dateKey = selectedClosingDateKey) {
+  const key = String(dateKey || "");
+  if (!profile || !["superadmin", "spv"].includes(profile.role) || !key || activePage !== "closing") return;
+  if (closingSummariesUnsubscriber && closingSummariesDateKey === key) return;
+  if (closingSummariesPendingKey === key && closingSummariesDateKey === key) return;
   if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
-  closingSummariesDateKey = String(dateKey);
+  closingSummariesDateKey = key;
+  closingSummariesPendingKey = key;
   store.closingSummaries = [];
-  const summariesRef = collection(db, "dailyClosings", dateKey, "partnerSummaries");
-  closingSummariesUnsubscriber = onSnapshot(summariesRef, snap => {
-    store.closingSummaries = snap.docs.map(item => ({ id: item.id, ...item.data() }))
-      .filter(item => item.status === "closed")
-      .sort((a,b) => String(a.partnerName || "").localeCompare(String(b.partnerName || "")));
-    renderIfPage("closing");
-  }, onDataError);
+  const branchContext = String(effectiveBranchId() || "");
+  try {
+    // Rules for the nested collection validate access through its parent header.
+    // Check the header first so a date that has never been closed creates no denied query.
+    const closingHeader = await getDocFromServer(doc(db, "dailyClosings", key));
+    if (closingSummariesPendingKey !== key || closingSummariesDateKey !== key
+      || String(effectiveBranchId() || "") !== branchContext || activePage !== "closing") return;
+    closingSummariesPendingKey = "";
+    if (!closingHeader.exists()) {
+      renderIfPage("closing");
+      return;
+    }
+    const summariesRef = collection(db, "dailyClosings", key, "partnerSummaries");
+    closingSummariesUnsubscriber = onSnapshot(summariesRef, snap => {
+      store.closingSummaries = snap.docs.map(item => ({ id: item.id, ...item.data() }))
+        .filter(item => item.status === "closed")
+        .sort((a,b) => String(a.partnerName || "").localeCompare(String(b.partnerName || "")));
+      renderIfPage("closing");
+    }, error => {
+      closingSummariesUnsubscriber = null;
+      closingSummariesPendingKey = "";
+      onDataError(error, "Ringkasan mitra di halaman Closing");
+    });
+  } catch (error) {
+    if (closingSummariesPendingKey === key) closingSummariesPendingKey = "";
+    onDataError(error, "Header closing sebelum membaca ringkasan mitra");
+  }
 }
 
 function stopPageSubscriptions() {
@@ -5028,6 +5059,8 @@ function stopPageSubscriptions() {
   if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
   partnerManagementTodayDateKey = "";
   if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
+  closingSummariesPendingKey = "";
+  closingSummariesDateKey = "";
   if (dailyClosingHistoryUnsubscriber) { try { dailyClosingHistoryUnsubscriber(); } catch (_) {} dailyClosingHistoryUnsubscriber = null; }
   if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
   if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
@@ -5082,7 +5115,7 @@ function subscribeMenuCatalog() {
         query: branchQuery("menuArchives", where("archivedAt", ">=", periodStart), limit(3000)),
         deletedIdsFromSnapshot: snapshot => snapshot.docs.map(item => item.data().originalMenuId || item.id)
       }
-    ]
+    ], onDataErrorFor("Katalog menu / menuArchives")
   );
 }
 function subscribePartnerDirectory() {
@@ -5094,7 +5127,7 @@ function subscribePartnerDirectory() {
       partnersLoaded = true;
       partnersDataFromDailyCache = false;
       renderIfPage("partners", "accounts", "stock", "newMenu", "labels", "requests", "partnerTransfers");
-    }, onDataError));
+    }, onDataErrorFor("Direktori Mitra SPV")));
     return;
   }
   startDailyCachedCollectionSubscription(
@@ -5122,7 +5155,7 @@ function subscribeStockRequestsForPage() {
       store.stockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
       updateRequestNavBadge();
       renderIfPage("requests", "dashboard");
-    }, onDataError));
+    }, onDataErrorFor("Pengajuan stok SPV")));
   } else if (profile?.role === "partner" && profile.partnerId) {
     pageScopedUnsubscribers.push(onSnapshot(branchQuery("stockRequests", where("partnerId", "==", profile.partnerId), limit(1000)), snap => {
       store.stockRequests = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
@@ -5188,9 +5221,12 @@ function subscribeDailyClosingHistory() {
     store.dailyClosings = snap.docs.map(item => ({ id: item.id, ...item.data() }));
     // Tanggal pilihan tetap mengikuti tanggal Jakarta hari ini saat halaman dibuka.
     // Jangan otomatis menggantinya dengan closing terakhir dari hari sebelumnya.
-    if (!isCentralSuperadmin && !closingSummariesUnsubscriber) subscribeClosingSummaries(selectedClosingDateKey);
+    if (!isCentralSuperadmin && activePage === "closing" && !closingSummariesUnsubscriber
+      && closingSummariesPendingKey !== String(selectedClosingDateKey)) {
+      void subscribeClosingSummaries(selectedClosingDateKey);
+    }
     renderIfPage("closing", "dashboard");
-  }, onDataError);
+  }, onDataErrorFor("Riwayat header closing SPV"));
 }
 
 function startPageSubscriptions(page) {
@@ -5337,7 +5373,7 @@ function startSubscriptions() {
     profile = fresh;
     if (nameChanged) showShell();
     if (activePage === "profile") renderPage();
-  }, onDataError));
+  }, onDataErrorFor("Profil akun aktif")));
 
   // Keep compact queues for navigation badges. The role-wide preload below
   // also starts the page data streams together and keeps them live for this session.
@@ -5351,7 +5387,7 @@ function startSubscriptions() {
         expireStaleStockRequestsForDate(jakartaDateKey(new Date()), store.pendingStockRequests)
           .catch(error => console.warn("Pembaruan pengajuan kedaluwarsa gagal:", error));
       }
-    }, onDataError));
+    }, onDataErrorFor("Badge pengajuan stok")));
   }
   if (role === "superadmin") {
     unsubscribers.push(onSnapshot(branchQuery("labelPrintRequests", where("status", "==", "pending"), limit(1000)), snap => {
@@ -5523,7 +5559,7 @@ function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
       stockDailyMovementsErrorDateKey = subscribedDateKey;
       stockDailyMovementsError = error;
       settleStockMovementReadiness(subscribedDateKey, null, error);
-      onDataError(error);
+      onDataError(error, "Pergerakan stok harian SPV");
     });
     return;
   }
@@ -5608,7 +5644,7 @@ function subscribeMonthData(key) {
   monthUnsubscribers.push(onSnapshot(transactionQuery, snap => {
     store.transactions = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
     renderPage();
-  }, onDataError));
+  }, profile.role === "spv" ? onDataErrorFor("Riwayat transaksi bulanan SPV") : onDataError));
 
 }
 
@@ -5659,7 +5695,7 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
       store.dashboardTodayTransactions = store.dashboardTransactions.filter(row => transactionBusinessDate(row) === dashboardDateKey);
     }
     notifyDashboardDataChanged("transactions");
-  }, onDataError));
+  }, onDataErrorFor("Dashboard SPV / transaksi")));
   store.dashboardManualRevenue = [];
   store.dashboardTodayManualRevenue = [];
   if (profile?.role === "superadmin") {
@@ -5683,8 +5719,8 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
         store.dashboardTodayMovements = rows.filter(row => movementBusinessDate(row) === dashboardDateKey);
       }
       notifyDashboardDataChanged("movements");
-    }, true
-  ));
+    }, true, null, onDataErrorFor("Dashboard SPV / pergerakan stok"))
+  );
   if (needsDashboardCashflows) {
     dashboardUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
       store.dashboardCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
@@ -5692,7 +5728,7 @@ function subscribeDashboardRange(fromKey = dashboardFrom, toKey = dashboardTo) {
         store.dashboardTodayCashflows = store.dashboardCashflows.filter(row => dayKeyFromTimestamp(row.createdAt) === dashboardDateKey);
       }
       notifyDashboardDataChanged("cashflows");
-    }, onDataError));
+    }, onDataErrorFor("Dashboard SPV / pengeluaran")));
   } else {
     store.dashboardCashflows = [];
     store.dashboardTodayCashflows = [];
@@ -5748,7 +5784,7 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
   dashboardTodayUnsubscribers.push(onSnapshot(build("transactions"), snap => {
     store.dashboardTodayTransactions = snap.docs.map(item => ({ id: item.id, ...item.data() }));
     notifyTodayChanged("transactions");
-  }, onDataError));
+  }, onDataErrorFor("Dashboard SPV / transaksi tanggal pilihan")));
   if (profile?.role === "superadmin") {
     dashboardTodayUnsubscribers.push(onSnapshot(branchQuery("manualRevenueEntries",
       where("dateKey", "==", dashboardDateKey), limit(5000)), snap => {
@@ -5759,7 +5795,7 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
     dashboardTodayUnsubscribers.push(onSnapshot(build("cashflows"), snap => {
       store.dashboardTodayCashflows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
       notifyTodayChanged("cashflows");
-    }, onDataError));
+    }, onDataErrorFor("Dashboard SPV / pengeluaran tanggal pilihan")));
   }
   const movementsByBusinessDate = branchQuery("stockMovements",
     where("businessDate", "==", dashboardDateKey), limit(10000));
@@ -5767,7 +5803,7 @@ function subscribeDashboardToday(dateKey = jakartaDateKey(new Date())) {
     [build("stockMovements"), movementsByBusinessDate], rows => {
       store.dashboardTodayMovements = rows;
       notifyTodayChanged("movements");
-    }, true
+    }, true, null, onDataErrorFor("Dashboard SPV / pergerakan stok tanggal pilihan")
   ));
 }
 
@@ -6102,24 +6138,34 @@ function subscribePartnerTransferDate(dateKey = partnerTransferDate) {
   }, onDataError));
 }
 
-function onDataError(error) {
-  console.error(error);
+function onDataError(error, source = "listener Firestore tidak teridentifikasi") {
+  const diagnostic = {
+    source,
+    code: String(error?.code || "unknown"),
+    message: String(error?.message || ""),
+    role: String(profile?.role || "unknown"),
+    branchId: String(effectiveBranchId() || "(tidak ada)")
+  };
+  console.error("KALAP Firestore listener error:", diagnostic, error);
   if (error?.code === "permission-denied" && Date.now() - destructiveMutationStartedAt < 12000) {
     console.warn("Permission error dari listener setelah operasi berhasil dicatat; notifikasi tidak ditampilkan sebagai kegagalan aksi.");
     return;
   }
   const key = String(error?.code || error?.message || "firestore-error");
   const now = Date.now();
-  // Satu kesalahan yang muncul bersamaan pada beberapa listener cukup ditampilkan sekali.
+  // Satu jenis error dari banyak listener cukup ditampilkan sekali selama 8 detik; sumber tiap listener tetap tercatat di Console.
   if (key === lastDataErrorKey && now - lastDataErrorAt < 8000) return;
   lastDataErrorKey = key;
   lastDataErrorAt = now;
-  if (error?.code === "permission-denied") toast("Firebase menolak query data ini. Pastikan profil akun active, branchId SPV sesuai cabang yang dibuka, dan Firestore Rules versi terbaru sudah di-deploy.", "error");
+  if (error?.code === "permission-denied") toast(`Firebase menolak akses pada ${source}. Detail sumber, role, dan branchId tercatat di Console browser.`, "error");
   else if (error?.code === "failed-precondition") {
     const detail = String(error?.message || "").trim();
-    console.error("Firestore failed-precondition detail:", detail);
-    toast(`Query Firestore belum dapat dijalankan. Deploy konfigurasi indeks dengan firebase deploy --only firestore:indexes, lalu tunggu indeks berstatus Enabled.${detail ? ` Detail: ${detail.slice(0, 180)}` : ""}`, "error");
-  } else toast(friendlyError(error), "error");
+    console.error("Firestore failed-precondition detail:", diagnostic, detail);
+    toast(`Query Firestore belum dapat dijalankan pada ${source}. Pastikan indeks terkait berstatus Enabled.${detail ? ` Detail: ${detail.slice(0, 180)}` : ""}`, "error");
+  } else toast(`${source}: ${friendlyError(error)}`, "error");
+}
+function onDataErrorFor(source) {
+  return error => onDataError(error, source);
 }
 function renderIfPage(...pages) { if (pages.includes(activePage)) renderPage(); }
 
@@ -6131,7 +6177,7 @@ function navItems() {
         { type: "branches" },
         { section: "OPERASIONAL CABANG" }, { id: "dashboard", label: "Dashboard cabang", icon: ICONS.dashboard },
         { id: "pos", label: "POS Kasir", icon: ICONS.pos }, { id: "transactions", label: "Riwayat transaksi", icon: ICONS.transactions },
-        { id: "stock", label: "Menu & persediaan", icon: ICONS.stock }, { id: "newMenu", label: "Menu baru", icon: ICONS.newMenu },
+        { id: "stock", label: "Menu & persediaan", icon: ICONS.stock },
         { id: "closing", label: "Closing harian", icon: ICONS.closing },
         { id: "requests", label: "Pengajuan stok harian", icon: ICONS.requests, badge: pendingStockRequestCount() },
         { id: "labels", label: "Cetak label", icon: ICONS.labels, badge: pendingLabelPrintRequestCount() },
@@ -6141,6 +6187,8 @@ function navItems() {
       return [
         { section: "PUSAT" }, { id: "dashboard", label: "Dashboard seluruh cabang", icon: ICONS.dashboard },
         { type: "branches" },
+        { section: "KATALOG MENU" }, { id: "stock", label: "Menu & persediaan", icon: ICONS.stock },
+        { id: "newMenu", label: "Menu baru", icon: ICONS.newMenu },
         { section: "PENGELOLAAN PUSAT" }, { id: "partners", label: "Mitra", icon: ICONS.partners },
         { id: "accounts", label: "Akun pengguna", icon: ICONS.accounts },
         { id: "finance", label: "Keuangan seluruh cabang", icon: ICONS.finance },
@@ -6243,7 +6291,7 @@ function renderPage() {
     case "profile": page.innerHTML = profile.role !== "partner" ? renderProfilePage() : `<div class="panel">Halaman tidak tersedia.</div>`; break;
     case "transactions": page.innerHTML = ["superadmin", "spv"].includes(profile.role) ? renderHistoryPage() : renderCashierHistoryPage(); break;
     case "stock": page.innerHTML = renderStockPage(); break;
-    case "newMenu": page.innerHTML = profile.role === "superadmin" ? renderNewMenuPage() : `<div class="panel">Akses tidak diizinkan.</div>`; break;
+    case "newMenu": page.innerHTML = profile.role === "superadmin" && !selectedBranchId ? renderNewMenuPage() : `<div class="panel">Akses tidak diizinkan.</div>`; break;
     case "closing": page.innerHTML = ["superadmin", "spv"].includes(profile.role) ? renderClosingPage() : `<div class="panel">Akses tidak diizinkan.</div>`; break;
     case "partners": page.innerHTML = renderPartnersPage(); break;
     case "accounts": page.innerHTML = renderAccountsPage(); break;
@@ -6263,7 +6311,7 @@ function renderPage() {
 function showPage(page) {
   if (page === "closing" && !["superadmin", "spv"].includes(profile?.role)) return toast("Halaman ini hanya dapat diakses Admin dan SPV.", "error");
   if (page === "partnerTransfers" && profile?.role !== "superadmin") return toast("Transferan mitra hanya dapat diakses Admin.", "error");
-  if (page === "newMenu" && profile?.role !== "superadmin") return toast("Menu baru hanya dapat dikelola Admin.", "error");
+  if (page === "newMenu" && (profile?.role !== "superadmin" || selectedBranchId)) return toast("Menu baru hanya dapat dikelola Superadmin dari halaman pusat.", "error");
   if (page === "profile" && profile?.role === "partner") return toast("Pengaturan profil tidak tersedia untuk akun Mitra.", "error");
   if (page === "partnerSticker" && profile?.role !== "partner") return toast("Pengajuan cetak stiker hanya tersedia untuk akun Mitra.", "error");
   if (page === activePage) { renderPage(); return; }
@@ -6271,7 +6319,6 @@ function showPage(page) {
     selectedClosingDateKey = jakartaDateKey(new Date());
     closingSearchQuery = "";
     closingSummaryPage = 1;
-    subscribeClosingSummaries(selectedClosingDateKey);
   }
   if (page === "stock" && profile?.role === "superadmin" && menusLoaded && !menusDataFromDailyCache) {
     reconcileLegacyDeletedMenus(store.menus).catch(error => console.error("Rekonsiliasi menu lama gagal:", error));
@@ -6293,6 +6340,7 @@ function showPage(page) {
     subscribeStockDailyDate(stockDailyDateKey);
   }
   activePage = page;
+  if (page === "closing") void subscribeClosingSummaries(selectedClosingDateKey);
   closeSidebarDrawer();
   startPageSubscriptions(page);
   renderPage();
@@ -6986,10 +7034,25 @@ function reconcileCart() {
 function renderNewMenuPage() {
   const partners = store.partners.filter(partner => partner.active !== false)
     .slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  const activeBranches = branches.filter(branch => branch.active !== false)
+    .slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base" }));
+  const dataReady = branchesLoaded && partnersLoaded;
+  const formReady = dataReady && activeBranches.length > 0 && partners.length > 0;
+  const emptyMessage = !dataReady
+    ? "Sedang memuat daftar cabang dan mitra..."
+    : !activeBranches.length
+      ? "Belum ada cabang aktif. Tambahkan cabang terlebih dahulu."
+      : "Belum ada mitra aktif. Tambahkan mitra terlebih dahulu melalui menu Manajemen Mitra.";
   return `${pageHeading("Menu baru", "Daftarkan menu yang tersedia di KALAP.")}
     <section class="panel new-menu-panel">
-      ${panelHeader("Daftarkan menu", "Pilih mitra, masukkan nama menu dan harga jual.")}
-      ${partners.length ? `<form id="new-menu-page-form" class="new-menu-form">
+      ${panelHeader("Daftarkan menu", "Pilih cabang dan mitra, masukkan nama menu dan harga jual.")}
+      ${formReady ? `<form id="new-menu-page-form" class="new-menu-form">
+        <div class="form-field"><label for="new-menu-branch-select">Cabang tujuan</label>
+          <select name="branchId" id="new-menu-branch-select" required>
+            <option value="">Pilih cabang</option>
+            ${activeBranches.map(branch => `<option value="${escapeHtml(branch.id)}">${escapeHtml(branch.name || "Cabang tanpa nama")}</option>`).join("")}
+          </select>
+        </div>
         <div class="form-field"><label for="new-menu-partner-select">Nama mitra</label>
           <input type="search" name="partnerNameInput" id="new-menu-partner-select" list="new-menu-partner-options" placeholder="Ketik atau pilih nama mitra" autocomplete="off" required>
           <datalist id="new-menu-partner-options">${partners.map(partner => `<option value="${escapeHtml(partner.name)}"></option>`).join("")}</datalist>
@@ -6997,7 +7060,7 @@ function renderNewMenuPage() {
         <div class="form-field"><label>Nama menu</label><input name="name" required maxlength="80" placeholder="Contoh: Nasi ayam sambal"></div>
         <div class="form-field"><label>Harga jual (Rp)</label><input name="price" type="text" inputmode="numeric" data-money-input required placeholder="15.000"></div>
         <div class="form-actions"><button type="submit" class="btn btn-primary">Simpan</button></div>
-      </form>` : `<div class="table-empty">Belum ada mitra aktif. Tambahkan mitra terlebih dahulu melalui menu Manajemen Mitra.</div>`}
+      </form>` : `<div class="table-empty">${emptyMessage}</div>`}
     </section>`;
 }
 
@@ -7953,17 +8016,19 @@ function renderPartnerSales() {
 
 async function newMenuPageSubmit(event) {
   event.preventDefault();
-  if (profile?.role !== "superadmin") return toast("Hanya Admin yang dapat menambahkan menu baru.", "error");
+  if (profile?.role !== "superadmin" || selectedBranchId) return toast("Menu baru hanya dapat dikelola Superadmin dari halaman pusat.", "error");
   const form = event.currentTarget;
   const button = form.querySelector('[type="submit"]');
   const data = Object.fromEntries(new FormData(form));
+  const branchId = String(data.branchId || "").trim();
+  if (!branches.some(branch => branch.id === branchId && branch.active !== false)) return toast("Pilih cabang aktif terlebih dahulu.", "error");
   const typedPartner = String(data.partnerNameInput || "").trim().toLowerCase();
   const matchedPartner = store.partners.find(row => row.active !== false && String(row.name || "").trim().toLowerCase() === typedPartner);
   if (!matchedPartner) return toast("Pilih nama mitra yang terdaftar dari daftar saran.", "error");
   setBusy(button, true, "Menyimpan...");
   try {
     const result = await callApi("createMenu", {
-      name: String(data.name || "").trim(), partnerId: matchedPartner.id, price: parseMoneyInput(data.price)
+      branchId, name: String(data.name || "").trim(), partnerId: matchedPartner.id, price: parseMoneyInput(data.price)
     });
     form.reset();
     toast(`Menu ${result.name} berhasil didaftarkan. QR Code dibuat otomatis.`, "success");

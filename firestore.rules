@@ -28,9 +28,21 @@ service cloud.firestore {
         || ((isSpv() || isCashier())
           && myProfile().get('branchId', null) is string
           && myProfile().get('branchId', '').size() > 0
+          && (data.get('branchId', null) == myProfile().branchId
+            // Data lama sebelum pemisahan cabang tidak memiliki branchId.
+            // Data tanpa penanda cabang hanya dianggap milik cabang pertama;
+            // SPV/Kasir cabang lain tetap tidak dapat membacanya.
+            || (myProfile().branchId == 'cabang-1' && data.get('branchId', null) == null)));
+    }
+    function branchDataCanCreate(data) {
+      // Semua dokumen baru tetap wajib memiliki branchId eksplisit.
+      // Kompatibilitas tanpa branchId hanya berlaku untuk membaca/mengakses data lama.
+      return isSuperadmin()
+        || ((isSpv() || isCashier())
+          && myProfile().get('branchId', null) is string
+          && myProfile().get('branchId', '').size() > 0
           && data.get('branchId', null) == myProfile().branchId);
     }
-    function branchDataCanCreate(data) { return branchDataMatches(data); }
     function branchDataCanUpdate() {
       return branchDataMatches(resource.data) && branchDataMatches(request.resource.data);
     }
@@ -251,7 +263,10 @@ service cloud.firestore {
     }
 
     function validNewMenu(menuId) {
-      return isStaff()
+      return isSuperadmin()
+        && request.resource.data.branchId is string
+        && exists(/databases/$(database)/documents/branches/$(request.resource.data.branchId))
+        && get(/databases/$(database)/documents/branches/$(request.resource.data.branchId)).data.get('active', true) != false
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.partnerId is string
@@ -1176,8 +1191,12 @@ service cloud.firestore {
     }
 
     match /dailyClosings/{dateKey} {
-      // POS hanya perlu membaca dokumen pengunci tanggal ini; daftar riwayat khusus Superadmin/SPV.
-      allow get: if isPOSUser() && branchDataMatches(resource.data);
+      // POS/SPV perlu dapat mengecek lock tanggal sebelum dokumen closing dibuat.
+      // Dokumen yang sudah ada tetap wajib cocok dengan cabang akun.
+      allow get: if isPOSUser() && (
+        !exists(/databases/$(database)/documents/dailyClosings/$(dateKey))
+        || branchDataMatches(resource.data)
+      );
       allow list: if isStaff() && branchDataMatches(resource.data);
 
       allow create: if isStaff() && branchDataCanCreate(request.resource.data)
