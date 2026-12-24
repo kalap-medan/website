@@ -166,6 +166,28 @@ service cloud.firestore {
           && getAfter(correctionPath).data.baseRequestId == requestId);
     }
 
+    // Saat tanggal saldo menu Mitra berganti, aplikasi merekonstruksi saldo awal
+    // dari ledger hari/cabang/menu di server. Validasi Rules harus menerima angka
+    // stockBefore tersebut hanya bila movement terikat ke pengajuan yang sama,
+    // berstatus received dalam operasi atomik ini, dan berada pada cabang/menu yang sama.
+    function linkedRequestLedgerOpeningStock(menuId, movementId, movementPath, movementDate) {
+      let movementExists = existsAfter(movementPath);
+      let requestId = movementExists ? getAfter(movementPath).data.get('requestId', null) : null;
+      let safeRequestId = requestId is string && requestId.size() > 0 ? requestId : '__none__';
+      let requestPath = /databases/$(database)/documents/stockRequests/$(safeRequestId);
+      let movementBranchId = movementExists ? getAfter(movementPath).data.get('branchId', 'cabang-1') : 'cabang-1';
+      let movementBefore = movementExists ? getAfter(movementPath).data.get('stockBefore', -1) : -1;
+      let requestMatches = movementExists
+        && requestId is string && requestId.size() > 0
+        && existsAfter(requestPath)
+        && getAfter(requestPath).data.status == 'received'
+        && getAfter(requestPath).data.menuId == menuId
+        && getAfter(requestPath).data.movementId == movementId
+        && getAfter(requestPath).data.get('branchId', 'cabang-1') == movementBranchId;
+      return requestMatches && movementBefore is int && movementBefore >= 0
+        ? movementBefore : 0;
+    }
+
     function linkedMovement(menuId) {
       let movementId = request.resource.data.get('lastMovementId', '');
       let movementPath = /databases/$(database)/documents/stockMovements/$(movementId);
@@ -173,8 +195,10 @@ service cloud.firestore {
         ? getAfter(movementPath).data.get('businessDate', '') : '';
       let isPartnerMenu = isPartnerStockMenuData(resource.data);
       let previousStock = isPartnerMenu
-        ? (resource.data.get('stockBusinessDate', '') == movementDate ? resource.data.stock : 0)
-        : resource.data.stock;
+        ? (resource.data.get('stockBusinessDate', '') == movementDate
+            ? resource.data.get('stock', 0)
+            : linkedRequestLedgerOpeningStock(menuId, movementId, movementPath, movementDate))
+        : resource.data.get('stock', 0);
       return movementId is string
         && movementId.size() > 0
         && existsAfter(movementPath)
@@ -1011,7 +1035,9 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/stockMovements/$(request.resource.data.movementId)).data.qty == resource.data.qty
                 && request.resource.data.receivedDelta == resource.data.qty)
             && (!exists(/databases/$(database)/documents/stockRequestLocks/$(resource.data.menuId))
-              || !existsAfter(/databases/$(database)/documents/stockRequestLocks/$(resource.data.menuId))))
+              || (get(/databases/$(database)/documents/stockRequestLocks/$(resource.data.menuId)).data.requestId == requestId
+                && get(/databases/$(database)/documents/stockRequestLocks/$(resource.data.menuId)).data.menuId == resource.data.menuId
+                && get(/databases/$(database)/documents/stockRequestLocks/$(resource.data.menuId)).data.get('branchId', 'cabang-1') == resource.data.get('branchId', 'cabang-1'))))
           ||
           // Setelah koreksi disetujui, tandai batch sebelumnya agar tidak dikoreksi dua kali.
           (resource.data.status == 'received'
@@ -1156,8 +1182,9 @@ service cloud.firestore {
     }
 
     match /stockRequestLocks/{menuId} {
-      // Pengunci menu adalah bagian dari alur persetujuan yang dikelola Superadmin.
-      allow create, update, delete: if isSuperadmin();
+      // Pembuatan/pembaruan lock tetap menjadi hak Superadmin; penghapusan untuk
+      // SPV hanya boleh dilakukan setelah request yang persis sama sudah received.
+      allow create, update: if isSuperadmin();
       allow get: if isStaff() && branchDataMatches(resource.data)
         || (isPartner()
           && (!exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
@@ -1182,8 +1209,17 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if fullSystemResetContains('stockRequestLockIds', menuId)
         || resetAuthorizationContains('stockRequestLockIds', menuId)
+        // Jalur normal SPV: transaksi penerimaan sudah commit, sehingga request
+        // saat ini berstatus received. Cabang, menu, dan request harus sama persis.
+        || (isStaff() && branchDataMatches(resource.data)
+          && resource.data.get('requestId', null) is string
+          && exists(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
+          && get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status == 'received'
+          && get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.menuId == menuId
+          && get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.get('branchId', 'cabang-1') == resource.data.get('branchId', 'cabang-1')
+          && branchDataMatches(get(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data))
         || (isStaff() && branchDataMatches(resource.data) && (
-        // Bersihkan lock yatim atau lock yang sudah diselesaikan/dikadaluarsakan.
+        // Tetap izinkan pembersihan lock yatim serta status terminal lama.
         !exists(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
         || (existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
           && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status in ['received', 'rejected', 'voided', 'expired'])

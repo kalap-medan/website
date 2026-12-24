@@ -1666,7 +1666,8 @@ async function callApi(name, payload = {}) {
     stockPhase = isFutureSchedule
       ? "menyimpan jadwal stok mendatang"
       : "menyimpan saldo menu dan catatan stok masuk";
-    return await runTransaction(db, async tx => {
+    let shouldReleaseAcceptedRequestLock = false;
+    const transactionResult = await runTransaction(db, async tx => {
       // Semua tx.get di blok ini harus berupa DocumentReference.
       const [closingSnap, menuSnap, lockSnap] = await Promise.all([
         tx.get(closingRef), tx.get(menuRef), tx.get(lockRef)
@@ -1813,12 +1814,31 @@ async function callApi(name, payload = {}) {
           });
         }
         if (lockSnap.exists() && String(lockSnap.data().requestId || "") === requestId) {
-          stockPhase = "melepas pengunci pengajuan yang diterima";
-          tx.delete(lockRef);
+          // Lock dilepas setelah transaksi penerimaan commit. Ini menghindari
+          // aturan Firestore saling bergantung antara update request dan delete lock.
+          shouldReleaseAcceptedRequestLock = true;
         }
       }
+      stockPhase = "menyimpan transaksi penerimaan stok ke Firebase";
       return { menuName: menu.name, stockBefore, stockAfter, qty, stockDelta, requestId, adjustmentType, businessDate, scheduledForFuture: isFutureSchedule };
     });
+
+    // Commit stok/status terlebih dahulu. Setelah request benar-benar berstatus
+    // received di server, baru hapus lock dengan Rules yang memvalidasi request itu.
+    if (requestId && shouldReleaseAcceptedRequestLock) {
+      stockPhase = "melepas pengunci setelah penerimaan stok tersimpan";
+      try {
+        const currentLock = await getDocFromServer(lockRef);
+        if (currentLock.exists() && String(currentLock.data().requestId || "") === requestId) {
+          await deleteDoc(lockRef);
+        }
+      } catch (lockError) {
+        console.error("Stok sudah tersimpan, tetapi pengunci pengajuan belum berhasil dilepas:", lockError);
+        transactionResult.lockReleasePending = true;
+        transactionResult.lockReleaseErrorCode = String(lockError?.code || "");
+      }
+    }
+    return transactionResult;
     } catch (error) {
       try { error.kalapStockPhase = stockPhase; } catch (_) {}
       throw error;

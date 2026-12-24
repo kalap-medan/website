@@ -3057,7 +3057,8 @@ async function callApi(name, payload = {}) {
     stockPhase = isFutureSchedule
       ? "menyimpan jadwal stok mendatang"
       : "menyimpan saldo menu dan catatan stok masuk";
-    return await runTransaction(db, async tx => {
+    let shouldReleaseAcceptedRequestLock = false;
+    const transactionResult = await runTransaction(db, async tx => {
       // Semua tx.get di blok ini harus berupa DocumentReference.
       const [closingSnap, menuSnap, lockSnap] = await Promise.all([
         tx.get(closingRef), tx.get(menuRef), tx.get(lockRef)
@@ -3204,12 +3205,31 @@ async function callApi(name, payload = {}) {
           });
         }
         if (lockSnap.exists() && String(lockSnap.data().requestId || "") === requestId) {
-          stockPhase = "melepas pengunci pengajuan yang diterima";
-          tx.delete(lockRef);
+          // Lock dilepas setelah transaksi penerimaan commit. Ini menghindari
+          // aturan Firestore saling bergantung antara update request dan delete lock.
+          shouldReleaseAcceptedRequestLock = true;
         }
       }
+      stockPhase = "menyimpan transaksi penerimaan stok ke Firebase";
       return { menuName: menu.name, stockBefore, stockAfter, qty, stockDelta, requestId, adjustmentType, businessDate, scheduledForFuture: isFutureSchedule };
     });
+
+    // Commit stok/status terlebih dahulu. Setelah request benar-benar berstatus
+    // received di server, baru hapus lock dengan Rules yang memvalidasi request itu.
+    if (requestId && shouldReleaseAcceptedRequestLock) {
+      stockPhase = "melepas pengunci setelah penerimaan stok tersimpan";
+      try {
+        const currentLock = await getDocFromServer(lockRef);
+        if (currentLock.exists() && String(currentLock.data().requestId || "") === requestId) {
+          await deleteDoc(lockRef);
+        }
+      } catch (lockError) {
+        console.error("Stok sudah tersimpan, tetapi pengunci pengajuan belum berhasil dilepas:", lockError);
+        transactionResult.lockReleasePending = true;
+        transactionResult.lockReleaseErrorCode = String(lockError?.code || "");
+      }
+    }
+    return transactionResult;
     } catch (error) {
       try { error.kalapStockPhase = stockPhase; } catch (_) {}
       throw error;
@@ -10542,9 +10562,13 @@ async function acceptStockRequest(requestId, button) {
       note: `Penerimaan pengajuan mitra ${request.partnerName || ""}`, requestId
     });
     if ($("#manual-stock-input-form")) $("#modal-root").innerHTML = "";
-    toast(result.adjustmentType
-      ? `Koreksi diterima. Stok ${result.menuName} ${result.adjustmentType} ${integer(Math.abs(result.stockDelta))} unit.`
-      : `Pengajuan diterima. ${integer(result.qty)} unit ${result.menuName} ditambahkan ke stok.`, "success");
+    if (result.lockReleasePending) {
+      toast(`Stok ${result.menuName} sudah berhasil diterima dan dicatat. Pengunci pengajuan belum terlepas; jangan ulangi penerimaan. Hubungi Admin untuk membersihkan pengunci.`, "info");
+    } else {
+      toast(result.adjustmentType
+        ? `Koreksi diterima. Stok ${result.menuName} ${result.adjustmentType} ${integer(Math.abs(result.stockDelta))} unit.`
+        : `Pengajuan diterima. ${integer(result.qty)} unit ${result.menuName} ditambahkan ke stok.`, "success");
+    }
   } catch (error) {
     console.error("Penerimaan stok gagal:", { code: error?.code || "", phase: error?.kalapStockPhase || "", message: error?.message || error });
     toast(stockFirestoreError("Penerimaan stok", error), "error");
@@ -10590,6 +10614,7 @@ async function acceptAllStockRequests(button) {
     setBusy(button, true, "Memproses...");
     let succeeded = 0;
     const failures = [];
+    const lockWarnings = [];
     for (const request of requests) {
       const requestKey = String(request.id || "");
       if (!requestKey || activeStockApprovalIds.has(requestKey)) {
@@ -10598,7 +10623,7 @@ async function acceptAllStockRequests(button) {
       }
       activeStockApprovalIds.add(requestKey);
       try {
-        await callApi("receiveStock", {
+        const receivedResult = await callApi("receiveStock", {
           menuId: request.menuId,
           qty: Number(request.qty),
           branchId: request.branchId || store.menus.find(menu => menu.id === request.menuId)?.branchId || DEFAULT_BRANCH_ID,
@@ -10606,6 +10631,9 @@ async function acceptAllStockRequests(button) {
           requestId: request.id
         });
         succeeded += 1;
+        if (receivedResult?.lockReleasePending) {
+          lockWarnings.push(`${request.menuName || "Menu"}: stok sudah diterima, tetapi pengunci belum terlepas.`);
+        }
       } catch (error) {
         failures.push(`${request.menuName || "Menu"}: ${stockFirestoreError("Penerimaan stok", error)}`);
       } finally {
@@ -10615,6 +10643,8 @@ async function acceptAllStockRequests(button) {
     if (failures.length) {
       const details = failures.slice(0, 2).join(" · ");
       toast(`${succeeded} pengajuan berhasil disetujui, ${failures.length} gagal. ${details}`, "error");
+    } else if (lockWarnings.length) {
+      toast(`${succeeded} pengajuan stok berhasil disetujui. Periksa pengunci: ${lockWarnings.slice(0, 2).join(" · ")}`, "info");
     } else {
       toast(`${succeeded} pengajuan stok berhasil disetujui.`, "success");
     }
