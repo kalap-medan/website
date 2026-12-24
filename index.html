@@ -101,7 +101,7 @@ input::placeholder, textarea::placeholder { color: #adb5ad; }
 .branch-chevron { margin-left:auto; color:#879187; font-size:13px; }
 .branch-nav-list { display:grid; gap:3px; margin:0 0 5px 12px; padding:5px 0 5px 11px; border-left:1px solid rgba(255,255,255,.13); }
 .branch-nav-row { display:flex; align-items:center; gap:3px; min-width:0; }
-.branch-nav-option { display:flex; align-items:center; gap:9px; flex:1; width:100%; min-width:0; border:0; border-radius:8px; background:transparent; color:#aab4aa; padding:9px 10px; text-align:left; font-size:11px; font-weight:600; }
+.branch-nav-option { display:flex; align-items:center; gap:9px; flex:1; width:100%; min-width:0; border:0; border-radius:8px; background:transparent; color:#fff; padding:9px 10px; text-align:left; font-size:11px; font-weight:600; }
 .branch-nav-option:hover,.branch-nav-option.active { background:rgba(255,255,255,.09); color:#fff; }
 .branch-nav-rename { flex:0 0 40px; width:40px; min-width:40px; height:28px; display:grid; place-items:center; border:0; border-radius:7px; background:transparent; color:#9ba69b; cursor:pointer; }
 .branch-nav-rename:hover { background:rgba(255,255,255,.1); color:#fff; }
@@ -5982,6 +5982,7 @@ function printManualCashBookPdf() {
 async function saveManualCashBookEntry(event) {
   event.preventDefault();
   if (profile?.role !== "superadmin") return toast("Hanya Admin yang dapat mengelola buku kas manual.", "error");
+  if (selectedBranchId) return toast("Input pembukuan tidak tersedia pada tampilan Keuangan cabang. Halaman ini hanya menampilkan grafik.", "error");
   if (!effectiveBranchId()) return toast("Pilih cabang dari menu Cabang sebelum mencatat pembukuan.", "error");
   const form = event.currentTarget;
   const button = form.querySelector('[type="submit"]');
@@ -6049,6 +6050,7 @@ async function saveManualCashBookEntry(event) {
 
 async function deleteManualCashBookEntry(entryId, button) {
   if (profile?.role !== "superadmin") return toast("Hanya Admin yang dapat menghapus catatan buku kas.", "error");
+  if (selectedBranchId) return toast("Pengelolaan pembukuan tidak tersedia pada tampilan Keuangan cabang. Halaman ini hanya menampilkan grafik.", "error");
   if (!effectiveBranchId()) return toast("Pilih cabang dari menu Cabang sebelum menghapus catatan pembukuan.", "error");
   const entry = manualCashBookEntries.find(row => row.id === entryId);
   if (!entry) return toast("Catatan tidak ditemukan. Muat ulang halaman.", "error");
@@ -6071,6 +6073,7 @@ async function deleteManualCashBookEntry(entryId, button) {
 
 function editManualCashBookEntry(entryId) {
   if (profile?.role !== "superadmin" || !effectiveBranchId()) return;
+  if (selectedBranchId) return toast("Pengelolaan pembukuan tidak tersedia pada tampilan Keuangan cabang. Halaman ini hanya menampilkan grafik.", "error");
   const entry = manualCashBookEntries.find(row => row.id === entryId);
   if (!entry) return toast("Catatan tidak ditemukan. Muat ulang halaman.", "error");
   manualCashBookEditingId = entryId;
@@ -7108,6 +7111,7 @@ function financeChartRangeControls() {
 }
 
 function renderMonthlyBookSection() {
+  if (profile?.role === "superadmin" && selectedBranchId) return "";
   const monthKey = financeBookMonth || jakartaMonthKey(new Date());
   const monthLabel = new Intl.DateTimeFormat("id-ID", {
     month: "long", year: "numeric", timeZone: "Asia/Jakarta"
@@ -7206,6 +7210,7 @@ function renderMonthlyBookSection() {
 }
 
 function renderManualRevenueSection(fromKey, toKey) {
+  if (profile?.role === "superadmin" && selectedBranchId) return "";
   const visibleRows = store.financeManualRevenue.filter(row =>
     String(row.dateKey || "") >= fromKey && String(row.dateKey || "") <= toKey
   );
@@ -7254,6 +7259,7 @@ function renderManualRevenueSection(fromKey, toKey) {
 async function saveManualRevenueEntry(event) {
   event.preventDefault();
   if (profile?.role !== "superadmin") return toast("Hanya Superadmin yang dapat mencatat omzet manual.", "error");
+  if (selectedBranchId) return toast("Input omzet manual tidak tersedia pada tampilan Keuangan cabang. Halaman ini hanya menampilkan grafik.", "error");
   if (!effectiveBranchId()) return toast("Pilih cabang dari menu Cabang sebelum mencatat omzet manual.", "error");
   const form = event.currentTarget;
   const button = form.querySelector('[type="submit"]');
@@ -7322,6 +7328,16 @@ function renderFinancePage() {
   const chartFromText = formatDate(dateFromKey(chartFromKey), { day: "numeric", month: "long", year: "numeric" });
   const chartToText = formatDate(dateFromKey(chartToKey), { day: "numeric", month: "long", year: "numeric" });
   const chartDateText = chartFromKey === chartToKey ? chartFromText : `${chartFromText} sampai ${chartToText}`;
+
+  if (profile?.role === "superadmin" && selectedBranchId) {
+    const branchName = selectedBranch()?.name || "cabang terpilih";
+    return `${pageHeading("Keuangan", `Grafik keuangan ${escapeHtml(branchName)}. Periode dapat diatur untuk melihat pergerakan omzet dan transfer mitra.`, financeChartRangeControls())}
+      <section class="panel" style="margin-bottom:15px">${panelHeader("Grafik penjualan", `Omzet harian ${escapeHtml(branchName)} · ${chartDateText}`)}<div class="chart-wrap"><canvas id="sales-chart"></canvas></div></section>
+      <section class="content-grid" style="margin-bottom:15px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">
+        <section class="panel">${panelHeader(`Kinerja ${escapeHtml(branchName)}`, `Periode ${chartDateText}`, `<label class="finance-metric-picker"><span>Hitung berdasarkan</span><select id="finance-branch-chart-mode"><option value="omzet" ${financeBranchChartMetric === "omzet" ? "selected" : ""}>Omzet</option><option value="profit" ${financeBranchChartMetric === "profit" ? "selected" : ""}>Profit</option></select></label>`)}<div class="chart-wrap chart-wrap-donut"><canvas id="finance-branch-chart"></canvas></div><div class="helper-text">Grafik menunjukkan ${financeBranchChartMetric === "profit" ? "profit KALAP" : "omzet"} pada cabang ini.</div></section>
+        <section class="panel">${panelHeader(`Transfer mitra · ${escapeHtml(branchName)}`, `Periode ${chartDateText}`)}<div class="chart-wrap chart-wrap-donut"><canvas id="finance-partner-transfer-chart"></canvas></div><div class="helper-text">Grafik menunjukkan nilai bersih penjualan Mitra yang menjadi hak transfer pada cabang ini.</div></section>
+      </section>`;
+  }
 
   return `${pageHeading("Keuangan", `Laporan omzet, pendapatan KALAP, dan pembagian hasil pada ${dateText}.`, financeRangeControls())}
     <section class="stats-grid">
