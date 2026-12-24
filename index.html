@@ -1458,6 +1458,11 @@ let authPersistenceReady = Promise.resolve();
 let authPersistenceMode = null;
 let currentUser = null;
 let profile = null;
+// Cache only recently server-verified staff profiles. Firestore Rules remain
+// the authority on every read/write; this avoids repeating the same profile
+// server read for each item in a bulk stock approval.
+const liveStaffProfileVerificationCache = new Map();
+const LIVE_STAFF_PROFILE_CACHE_MS = 30000;
 const DEFAULT_BRANCH_ID = "cabang-1";
 const BRANCH_COLORS = ["#DC4545", "#2788D8", "#22A06B", "#9A62D4", "#E59B32", "#199C9C", "#C65F99", "#708090"];
 const BRANCH_SCOPED_COLLECTIONS = new Set([
@@ -1630,7 +1635,6 @@ let chartInstances = [];
 let unsubscribers = [];
 let pageScopedUnsubscribers = [];
 let pageSubscriptionKey = "";
-let allRoleSubscriptionsStarted = false;
 let closingSummariesDateKey = "";
 let dailyClosingHistoryUnsubscriber = null;
 let menusLoaded = false;
@@ -1656,15 +1660,8 @@ let store = {
   dailyClosings: [], closingSummaries: [], partnerDailySummary: null, todayClosing: null
 };
 let stockDailyUnsubscriber = null;
-let stockDailyMovementsReadyDateKey = "";
-let stockDailyMovementsErrorDateKey = "";
-let stockDailyMovementsError = null;
 let partnerManagementTodayUnsubscriber = null;
 let partnerManagementTodayDateKey = "";
-let partnerManagementTodayMovementsReadyDateKey = "";
-let partnerManagementTodayMovementsErrorDateKey = "";
-let partnerManagementTodayMovementsError = null;
-const stockMovementReadinessWaiters = new Map();
 let stockDailyDateKey = jakartaDateKey(new Date());
 let stockDailySearchQuery = "";
 let stockDailyCurrentPage = 1;
@@ -2475,10 +2472,21 @@ async function deleteDailyStockMovementAsSuperadmin(movementId, actorUid, actorN
 
 async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "spv"]) {
   if (!actorUid) throw new Error("Sesi akun tidak ditemukan. Silakan login kembali.");
-  const snapshot = await getDocFromServer(doc(db, "users", actorUid));
-  if (!snapshot.exists()) throw new Error("Profil akun tidak ditemukan di Firestore. Periksa dokumen users/{UID}.");
-  const liveProfile = snapshot.data();
+  const cached = liveStaffProfileVerificationCache.get(actorUid);
+  let liveProfile;
+  if (cached && Date.now() - cached.checkedAt < LIVE_STAFF_PROFILE_CACHE_MS) {
+    liveProfile = cached.profile;
+  } else {
+    const snapshot = await getDocFromServer(doc(db, "users", actorUid));
+    if (!snapshot.exists()) throw new Error("Profil akun tidak ditemukan di Firestore. Periksa dokumen users/{UID}.");
+    liveProfile = snapshot.data();
+    liveStaffProfileVerificationCache.set(actorUid, {
+      profile: { uid: actorUid, ...liveProfile },
+      checkedAt: Date.now()
+    });
+  }
   if (liveProfile.active !== true) {
+    liveStaffProfileVerificationCache.delete(actorUid);
     throw new Error("Profil Firestore tidak aktif: users/{UID}.active harus bernilai boolean true.");
   }
   if (!allowedRoles.includes(String(liveProfile.role || ""))) {
@@ -4492,20 +4500,38 @@ async function validateLoginProfile(userData) {
   if (userData?.active !== true) throw new Error("Akun ini dinonaktifkan. Hubungi Admin.");
   if (!ROLE_LABELS[role]) throw new Error("Role akun tidak dikenali. Hubungi Admin.");
 
-  // SPV/Kasir hanya boleh masuk setelah Superadmin menetapkan cabang aktif.
-  // Login tidak menjalankan migrasi dan tidak pernah menetapkan cabang otomatis.
-  if (["spv", "cashier"].includes(role)) {
-    const branchId = String(userData?.branchId || "").trim();
-    if (!branchId) throw new Error("Akun ini belum ditempatkan pada cabang. Hubungi Superadmin pusat.");
-    const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
-    if (!branchSnap.exists() || branchSnap.data()?.active !== true) {
-      throw new Error("Cabang akun ini tidak ditemukan atau sudah tidak aktif. Hubungi Superadmin pusat.");
-    }
-    return { ...userData, branchName: String(branchSnap.data()?.name || userData.branchName || "") };
+  // Pemeriksaan struktur profil dilakukan sebelum workspace dibuka.
+  // Validasi cabang dari server dijalankan paralel di latar belakang agar
+  // pengguna tidak tertahan pada layar verifikasi untuk satu pembacaan tambahan.
+  if (["spv", "cashier"].includes(role) && !String(userData?.branchId || "").trim()) {
+    throw new Error("Akun ini belum ditempatkan pada cabang. Hubungi Superadmin pusat.");
   }
-
-  // Superadmin dan Mitra tetap menggunakan alur login sebelumnya.
   return { ...userData };
+}
+
+async function verifyAssignedBranchInBackground(userUid, userProfile) {
+  const role = String(userProfile?.role || "");
+  if (!["spv", "cashier"].includes(role)) return;
+  const branchId = String(userProfile?.branchId || "").trim();
+  if (!branchId) return;
+  try {
+    const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
+    if (currentUser?.uid !== userUid) return;
+    if (!branchSnap.exists() || branchSnap.data()?.active !== true) {
+      toast("Cabang akun ini tidak ditemukan atau sudah tidak aktif. Hubungi Superadmin pusat.", "error");
+      await signOut(auth);
+      return;
+    }
+    const branchName = String(branchSnap.data()?.name || userProfile.branchName || "");
+    if (profile?.uid === userUid && profile.branchName !== branchName) {
+      profile = { ...profile, branchName };
+      showShell();
+    }
+  } catch (error) {
+    // Gangguan jaringan sementara tidak membuat pengguna keluar dari sesi.
+    // Firestore Rules tetap memeriksa akses cabang pada setiap query/tulisan.
+    console.warn("Pemeriksaan cabang latar belakang belum selesai:", error);
+  }
 }
 
 function branchMigrationErrorMessage(error) {
@@ -4881,11 +4907,8 @@ async function startApp() {
     console.warn("Persistent Firestore cache unavailable; using default cache.", cacheError);
     db = getFirestore(app);
   }
-  try {
-    await authPersistenceReady;
-  } catch (persistenceError) {
-    console.warn("Firebase Auth persistence could not be configured:", persistenceError);
-  }
+  // Do not block Auth session detection on persistence setup. The login form
+  // still awaits authPersistenceReady before a manual sign-in operation.
 
   const applyProfile = userData => {
     if (!userData.active) throw new Error("Akun ini dinonaktifkan. Hubungi Admin.");
@@ -4923,6 +4946,7 @@ async function startApp() {
   onAuthStateChanged(auth, async user => {
     if (!user) {
       currentUser = null;
+      liveStaffProfileVerificationCache.clear();
       profile = null;
       selectedBranchId = null;
       branches = [];
@@ -4940,13 +4964,7 @@ async function startApp() {
       safeUnsubscribe(financeUnsubscribers);
       safeUnsubscribe(manualCashBookUnsubscribers);
       if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
-      stockDailyMovementsReadyDateKey = "";
-      stockDailyMovementsErrorDateKey = "";
-      stockDailyMovementsError = null;
       if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
-      partnerManagementTodayMovementsReadyDateKey = "";
-      partnerManagementTodayMovementsErrorDateKey = "";
-      partnerManagementTodayMovementsError = null;
       if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
       if (partnerClosingUnsubscriber) { try { partnerClosingUnsubscriber(); } catch (_) {} partnerClosingUnsubscriber = null; }
       if (todayClosingUnsubscriber) { try { todayClosingUnsubscriber(); } catch (_) {} todayClosingUnsubscriber = null; }
@@ -4967,24 +4985,34 @@ async function startApp() {
       if (cached?.exists()) {
         const preparedCachedProfile = await validateLoginProfile(cached.data());
         applyProfile(preparedCachedProfile);
-        // Verify role/status against the server in the background.
+        // Buka workspace dari cache terlebih dahulu. Verifikasi server dan cabang
+        // berjalan setelahnya tanpa menahan layar loading.
         getDocFromServer(profileRef).then(async serverSnap => {
           if (!serverSnap.exists() || serverSnap.data().active !== true || !ROLE_LABELS[serverSnap.data().role]) {
-            signOut(auth);
+            await signOut(auth);
             return;
           }
           const fresh = await validateLoginProfile(serverSnap.data());
+          if (currentUser?.uid !== user.uid) return;
+          if (["superadmin", "spv"].includes(String(fresh.role || "")) && fresh.active === true) {
+            liveStaffProfileVerificationCache.set(user.uid, { profile: { uid: user.uid, ...fresh }, checkedAt: Date.now() });
+          }
           const roleChanged = profile?.role !== fresh.role || profile?.partnerId !== fresh.partnerId
             || profile?.branchId !== fresh.branchId || profile?.active !== fresh.active;
           profile = { uid: user.uid, ...fresh };
           if (roleChanged) { startSubscriptions(); renderPage(); }
+          void verifyAssignedBranchInBackground(user.uid, fresh);
         }).catch(error => console.warn("Profile background verification failed:", error));
         return;
       }
-      const snap = await getDoc(profileRef);
+      const snap = await getDocFromServer(profileRef);
       if (!snap.exists()) throw new Error("Profil akun belum dibuat oleh Admin.");
       const preparedProfile = await validateLoginProfile(snap.data());
+      if (["superadmin", "spv"].includes(String(preparedProfile.role || "")) && preparedProfile.active === true) {
+        liveStaffProfileVerificationCache.set(user.uid, { profile: { uid: user.uid, ...preparedProfile }, checkedAt: Date.now() });
+      }
       applyProfile(preparedProfile);
+      void verifyAssignedBranchInBackground(user.uid, preparedProfile);
     } catch (error) {
       toast(friendlyError(error), "error");
       setOperationLoading(false);
@@ -5091,12 +5119,6 @@ function stopPageSubscriptions() {
   manualCashBookEditingId = "";
   // These named bindings are module-local; explicitly clear them as well.
   if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
-  stockDailyMovementsReadyDateKey = "";
-  stockDailyMovementsErrorDateKey = "";
-  stockDailyMovementsError = null;
-  partnerManagementTodayMovementsReadyDateKey = "";
-  partnerManagementTodayMovementsErrorDateKey = "";
-  partnerManagementTodayMovementsError = null;
   if (partnerManagementTodayUnsubscriber) { try { partnerManagementTodayUnsubscriber(); } catch (_) {} partnerManagementTodayUnsubscriber = null; }
   partnerManagementTodayDateKey = "";
   if (closingSummariesUnsubscriber) { try { closingSummariesUnsubscriber(); } catch (_) {} closingSummariesUnsubscriber = null; }
@@ -5111,7 +5133,6 @@ function stopPageSubscriptions() {
   menusDataFromDailyCache = false;
   partnersDataFromDailyCache = false;
   usersDataFromDailyCache = false;
-  allRoleSubscriptionsStarted = false;
   closingSummariesDateKey = "";
   store.dailyStockMovements = [];
   store.partnerManagementTodayMovements = [];
@@ -5271,7 +5292,7 @@ function subscribeDailyClosingHistory() {
 }
 
 function startPageSubscriptions(page) {
-  if (!profile || allRoleSubscriptionsStarted || pageSubscriptionKey === page) return;
+  if (!profile || pageSubscriptionKey === page) return;
   pageSubscriptionKey = page;
   const role = profile.role;
   const staff = ["superadmin", "spv"].includes(role);
@@ -5286,6 +5307,8 @@ function startPageSubscriptions(page) {
       break;
     case "pos":
       subscribeTodayClosing(jakartaDateKey(new Date()));
+      // POS juga menampilkan lima transaksi terbaru dan pencarian riwayat.
+      subscribeMonthData(monthKey);
       break;
     case "transactions":
       subscribeMonthData(monthKey);
@@ -5349,48 +5372,6 @@ function startPageSubscriptions(page) {
   }
 }
 
-function startAllRoleSubscriptions() {
-  if (!profile || allRoleSubscriptionsStarted) return;
-  const role = profile.role;
-  const today = jakartaDateKey(new Date());
-  const staff = ["superadmin", "spv"].includes(role);
-
-  // Data needed by the role's workspace is loaded together at login and kept
-  // live for the whole session, instead of being reopened on every page visit.
-  subscribeMenuCatalog();
-  if (staff) subscribePartnerDirectory();
-
-  if (staff || role === "partner") {
-    subscribeStockRequestsForPage();
-    subscribeStockDailyDate(stockDailyDateKey);
-  }
-  if (["superadmin", "spv", "cashier"].includes(role)) {
-    subscribeTodayClosing(today);
-  }
-  if (staff) {
-    subscribeDashboardRange(dashboardFrom, dashboardTo);
-    subscribeMonthData(monthKey);
-    subscribeDailyClosingHistory();
-  }
-
-  if (role === "superadmin") {
-    subscribePartnerManagementTodayMovements(today);
-    subscribeUsersForPage();
-    subscribeFinanceRange(financeFromDate, financeToDate);
-    subscribeManualCashBook(financeBookMonth || jakartaMonthKey(new Date()));
-    subscribeLabelRequestsForPage();
-    subscribePartnerTransferDate(partnerTransferDate);
-  } else if (role === "cashier") {
-    subscribeMonthData(monthKey);
-  } else if (role === "partner") {
-    subscribeMonthData(monthKey);
-    subscribePartnerDailySummary(today);
-    subscribeLabelRequestsForPage();
-  }
-
-  allRoleSubscriptionsStarted = true;
-}
-
 function startSubscriptions() {
   stopPageSubscriptions();
   safeUnsubscribe(unsubscribers);
@@ -5410,14 +5391,17 @@ function startSubscriptions() {
   unsubscribers.push(onSnapshot(ownProfileRef, snap => {
     if (!snap.exists() || snap.data().active !== true) { signOut(auth); return; }
     const fresh = { uid: profile.uid, ...snap.data() };
+    if (snap.metadata?.fromCache !== true && fresh.active === true) {
+      liveStaffProfileVerificationCache.set(profile.uid, { profile: fresh, checkedAt: Date.now() });
+    }
     const nameChanged = fresh.displayName !== profile.displayName;
     profile = fresh;
     if (nameChanged) showShell();
     if (activePage === "profile") renderPage();
   }, onDataErrorFor("Profil akun aktif")));
 
-  // Keep compact queues for navigation badges. The role-wide preload below
-  // also starts the page data streams together and keeps them live for this session.
+  // Keep only compact navigation queues globally. Heavy data listeners are
+  // started on demand by startPageSubscriptions() for the page being viewed.
   if (["superadmin", "spv"].includes(role)) {
     unsubscribers.push(onSnapshot(branchQuery("stockRequests", where("status", "in", ["pending", "revised"]), limit(2000)), snap => {
       store.pendingStockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
@@ -5437,7 +5421,9 @@ function startSubscriptions() {
       updateLabelPrintNavBadge();
     }, onDataError));
   }
-  startAllRoleSubscriptions();
+  // Start only the active page. Dashboard users no longer preload menus,
+  // partners, accounts, finance, closing history, labels, and other pages.
+  startPageSubscriptions(activePage);
 }
 
 function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots = false, onInitialSnapshotsReady = null, onQueryError = onDataError) {
@@ -5484,73 +5470,9 @@ function subscribeMergedDocumentQueries(queries, onRows, waitForInitialSnapshots
   return () => unsubscribers.forEach(unsubscribe => { try { unsubscribe(); } catch (_) {} });
 }
 
-function settleStockMovementReadiness(dateKey, rows = null, error = null) {
-  const waiters = stockMovementReadinessWaiters.get(String(dateKey || "")) || [];
-  if (!waiters.length) return;
-  stockMovementReadinessWaiters.delete(String(dateKey || ""));
-  waiters.forEach(waiter => {
-    clearTimeout(waiter.timer);
-    if (error) waiter.reject(error);
-    else waiter.resolve(Array.isArray(rows) ? rows.slice() : []);
-  });
-}
-
-function readyStockMovementRows(dateKey) {
-  const key = String(dateKey || "");
-  if (profile?.role === "superadmin" && partnerManagementTodayMovementsReadyDateKey === key) {
-    return store.partnerManagementTodayMovements.slice();
-  }
-  if (stockDailyMovementsReadyDateKey === key) return store.dailyStockMovements.slice();
-  return null;
-}
-
-async function waitForStockMovementRows(dateKey, timeoutMs = 12000) {
-  const key = String(dateKey || "");
-  const readyRows = readyStockMovementRows(key);
-  if (readyRows) return readyRows;
-  if (stockDailyMovementsErrorDateKey === key && stockDailyMovementsError) throw stockDailyMovementsError;
-  if (partnerManagementTodayMovementsErrorDateKey === key && partnerManagementTodayMovementsError) throw partnerManagementTodayMovementsError;
-
-  // Gunakan listener yang sudah berjalan. Hanya pasang listener bila belum ada;
-  // jangan membuat query getDocsFromServer tambahan saat tombol persetujuan ditekan.
-  if (profile?.role === "superadmin") {
-    if (partnerManagementTodayDateKey !== key
-      || (stockDailyDateKey !== key && !partnerManagementTodayUnsubscriber)) {
-      subscribePartnerManagementTodayMovements(key);
-    } else if (stockDailyDateKey === key && !stockDailyUnsubscriber) {
-      subscribeStockDailyDate(key);
-    }
-  } else if (stockDailyDateKey !== key || !stockDailyUnsubscriber) {
-    subscribeStockDailyDate(key);
-  }
-
-  const secondCheck = readyStockMovementRows(key);
-  if (secondCheck) return secondCheck;
-  return await new Promise((resolve, reject) => {
-    const waiter = { resolve, reject, timer: null };
-    waiter.timer = setTimeout(() => {
-      const current = stockMovementReadinessWaiters.get(key) || [];
-      const remaining = current.filter(item => item !== waiter);
-      if (remaining.length) stockMovementReadinessWaiters.set(key, remaining);
-      else stockMovementReadinessWaiters.delete(key);
-      const error = new Error("Data pergerakan stok hari ini belum selesai disinkronkan dari Firestore. Persetujuan dibatalkan tanpa menulis stok. Muat ulang halaman Pengajuan Stok dan tunggu data selesai dimuat.");
-      error.code = "kalap/stock-movements-timeout";
-      reject(error);
-    }, timeoutMs);
-    const current = stockMovementReadinessWaiters.get(key) || [];
-    current.push(waiter);
-    stockMovementReadinessWaiters.set(key, current);
-    const lastCheck = readyStockMovementRows(key);
-    if (lastCheck) settleStockMovementReadiness(key, lastCheck, null);
-  });
-}
-
 function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
   stockDailyDateKey = String(dateKey || jakartaDateKey(new Date()));
   const subscribedDateKey = stockDailyDateKey;
-  stockDailyMovementsReadyDateKey = "";
-  stockDailyMovementsErrorDateKey = "";
-  stockDailyMovementsError = null;
   if (stockDailyUnsubscriber) { try { stockDailyUnsubscriber(); } catch (_) {} stockDailyUnsubscriber = null; }
   store.dailyStockMovements = [];
   renderIfPage("requests");
@@ -5583,23 +5505,7 @@ function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
         renderIfPage("partners");
       }
       renderIfPage("requests");
-    }, false, () => {
-      stockDailyMovementsReadyDateKey = subscribedDateKey;
-      stockDailyMovementsErrorDateKey = "";
-      stockDailyMovementsError = null;
-      if (profile?.role === "superadmin" && partnerManagementTodayDateKey === subscribedDateKey
-        && !partnerManagementTodayUnsubscriber) {
-        store.partnerManagementTodayMovements = store.dailyStockMovements.slice();
-        partnerManagementTodayMovementsReadyDateKey = subscribedDateKey;
-        partnerManagementTodayMovementsErrorDateKey = "";
-        partnerManagementTodayMovementsError = null;
-        settleStockMovementReadiness(subscribedDateKey, store.dailyStockMovements);
-      }
-      settleStockMovementReadiness(subscribedDateKey, store.dailyStockMovements);
-    }, error => {
-      stockDailyMovementsErrorDateKey = subscribedDateKey;
-      stockDailyMovementsError = error;
-      settleStockMovementReadiness(subscribedDateKey, null, error);
+    }, false, null, error => {
       onDataError(error, "Pergerakan stok harian SPV");
     });
     return;
@@ -5617,18 +5523,11 @@ function subscribePartnerManagementTodayMovements(dateKey = jakartaDateKey(new D
   }
   const targetDateKey = String(dateKey || jakartaDateKey(new Date()));
   partnerManagementTodayDateKey = targetDateKey;
-  partnerManagementTodayMovementsReadyDateKey = "";
-  partnerManagementTodayMovementsErrorDateKey = "";
-  partnerManagementTodayMovementsError = null;
   store.partnerManagementTodayMovements = [];
   renderIfPage("partners");
   if (profile?.role !== "superadmin") return;
-  if (stockDailyDateKey === targetDateKey) {
+  if (stockDailyDateKey === targetDateKey && stockDailyUnsubscriber) {
     store.partnerManagementTodayMovements = store.dailyStockMovements.slice();
-    if (stockDailyMovementsReadyDateKey === targetDateKey) {
-      partnerManagementTodayMovementsReadyDateKey = targetDateKey;
-      settleStockMovementReadiness(targetDateKey, store.partnerManagementTodayMovements);
-    }
     renderIfPage("partners");
     return;
   }
@@ -5644,16 +5543,8 @@ function subscribePartnerManagementTodayMovements(dateKey = jakartaDateKey(new D
     [movementsByCreatedAt, movementsByBusinessDate], rows => {
       store.partnerManagementTodayMovements = rows;
       renderIfPage("partners");
-    }, false, () => {
-      partnerManagementTodayMovementsReadyDateKey = targetDateKey;
-      partnerManagementTodayMovementsErrorDateKey = "";
-      partnerManagementTodayMovementsError = null;
-      settleStockMovementReadiness(targetDateKey, store.partnerManagementTodayMovements);
-    }, error => {
-      partnerManagementTodayMovementsErrorDateKey = targetDateKey;
-      partnerManagementTodayMovementsError = error;
-      settleStockMovementReadiness(targetDateKey, null, error);
-      onDataError(error);
+    }, false, null, error => {
+      onDataError(error, "Pergerakan stok manajemen mitra");
     }
   );
 }
@@ -6373,13 +6264,15 @@ function showPage(page) {
   }
   const currentMonth = jakartaMonthKey(new Date());
   if (["superadmin", "spv", "cashier", "partner"].includes(profile?.role) && currentMonth !== monthKey) {
+    // Save the new month here; the destination page will create only its own listener.
     monthKey = currentMonth;
-    subscribeMonthData(currentMonth);
   }
   if (page === "partnerSales" && profile?.role === "partner" && stockDailyDateKey !== jakartaDateKey(new Date())) {
     stockDailyDateKey = jakartaDateKey(new Date());
-    subscribeStockDailyDate(stockDailyDateKey);
   }
+  // Stop previous page queries before starting the next page. Shared profile,
+  // branch, and badge listeners in `unsubscribers` remain active.
+  stopPageSubscriptions();
   activePage = page;
   if (page === "closing") void subscribeClosingSummaries(selectedClosingDateKey);
   closeSidebarDrawer();
@@ -11105,7 +10998,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.9", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.0", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -11183,18 +11076,18 @@ setInterval(() => {
         const rollingStart = dateFromKey(currentDay);
         rollingStart.setUTCDate(rollingStart.getUTCDate() - 29);
         const rollingFrom = jakartaDateKey(rollingStart);
-        // Keep the default Superadmin Dashboard period aligned with the new business day.
+        // Perbarui state rentang tanpa membaca data Dashboard jika halaman lain sedang dibuka.
         dashboardFrom = rollingFrom;
         dashboardTo = currentDay;
-        subscribeDashboardRange(rollingFrom, currentDay);
-        subscribePartnerManagementTodayMovements(currentDay);
-        // Laporan Keuangan mengikuti hari baru hanya bila rentangnya masih tepat satu hari berjalan.
-        if (financeFromDate === previousDay && financeToDate === previousDay) {
+        if (activePage === "dashboard") subscribeDashboardRange(rollingFrom, currentDay);
+        if (activePage === "partners") subscribePartnerManagementTodayMovements(currentDay);
+        // Laporan Keuangan mengikuti hari baru hanya saat halaman Keuangan sedang aktif.
+        if (activePage === "finance" && financeFromDate === previousDay && financeToDate === previousDay) {
           financeFromDate = currentDay;
           financeToDate = currentDay;
           subscribeFinanceRange(currentDay, currentDay);
         }
-      } else {
+      } else if (activePage === "dashboard") {
         // SPV mempertahankan rentang grafik pilihan, tetapi ringkasan hariannya berganti ke hari baru.
         subscribeDashboardToday(currentDay);
       }
@@ -11205,9 +11098,12 @@ setInterval(() => {
     requestCurrentPage = 1;
     requestSelectAll = false;
     if (profile) {
-      if (["superadmin", "spv", "partner"].includes(profile.role)) subscribeStockDailyDate(currentDay);
-      if (["superadmin", "spv", "cashier"].includes(profile.role)) subscribeTodayClosing(currentDay);
-      if (profile.role === "partner") subscribePartnerDailySummary(currentDay);
+      // Daily listeners are active only while a page that consumes them is open.
+      if (["superadmin", "spv", "partner"].includes(profile.role)
+        && ["requests", "stock", "partnerSales"].includes(activePage)) subscribeStockDailyDate(currentDay);
+      if (["superadmin", "spv", "cashier"].includes(profile.role)
+        && ["pos", "stock", "requests"].includes(activePage)) subscribeTodayClosing(currentDay);
+      if (profile.role === "partner" && activePage === "partnerHome") subscribePartnerDailySummary(currentDay);
       updateRequestNavBadge();
       if (activePage === "requests" && ["superadmin", "spv"].includes(profile.role) && pendingStockRequestsLoaded) {
         stockRequestExpiryDayKey = "";
@@ -11217,7 +11113,7 @@ setInterval(() => {
     }
     if (profile && currentMonth !== monthKey) {
       monthKey = currentMonth;
-      subscribeMonthData(currentMonth);
+      if (["pos", "transactions", "partnerHome", "partnerSales"].includes(activePage)) subscribeMonthData(currentMonth);
     }
     if (profile && activePage === "closing") {
       selectedClosingDateKey = currentDay;
