@@ -2972,8 +2972,8 @@ async function callApi(name, payload = {}) {
     const requestedQty = Number(payload.qty);
     if (!menuId || !Number.isInteger(requestedQty) || requestedQty < 1 || requestedQty > 100000) throw new Error("Jumlah stok tidak valid.");
     // Input manual tetap menjalankan sinkronisasi harian seperti sebelumnya.
-    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog atau query ledger
-    // tambahan. Ia memakai hasil listener harian yang memang sudah aktif di sesi.
+    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog; rekonstruksi
+    // saldo lama dilakukan hanya untuk satu menu dan cabang di dalam transaksi.
     if (!isFutureSchedule && !requestId) {
       stockPhase = "menyelaraskan saldo stok mitra hari berjalan dari catatan pergerakan";
       await rolloverPartnerStocksForDate(businessDate);
@@ -2981,11 +2981,9 @@ async function callApi(name, payload = {}) {
       await expireStaleStockRequestsForDate(businessDate);
     }
     if (isFutureSchedule && requestId) throw new Error("Pengajuan Mitra hanya dapat disetujui pada tanggal pengajuan. Untuk tanggal mendatang, gunakan input manual.");
-    let approvalLedgerRows = null;
-    if (requestId && !isFutureSchedule) {
-      stockPhase = "menunggu listener stok harian siap tanpa membaca ulang ledger";
-      approvalLedgerRows = await waitForStockMovementRows(businessDate);
-    }
+    // Persetujuan tidak lagi bergantung pada listener realtime yang dapat tertunda
+    // saat koneksi berganti atau workspace cabang berubah. Jika saldo menu belum
+    // ditandai untuk tanggal ini, ledger dibaca secara terarah di dalam transaksi.
     const menuRef = doc(db, "menus", menuId);
     const lockRef = doc(db, "stockRequestLocks", menuId);
     const movementRef = doc(collection(db, "stockMovements"));
@@ -3082,14 +3080,45 @@ async function callApi(name, payload = {}) {
       } else {
         if (requestId && isPartnerStockMenu(menu)
           && String(menu.stockBusinessDate || "") !== businessDate) {
-          if (!Array.isArray(approvalLedgerRows)) {
-            throw new Error("Data pergerakan stok hari ini belum tersedia. Muat ulang halaman Pengajuan Stok sebelum menyetujui.");
+          stockPhase = "membaca ledger menu dan cabang terpilih di dalam transaksi";
+          const ledgerStart = dateFromKey(businessDate);
+          const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
+          const movementByBusinessDateQuery = branchQueryForBranch(
+            "stockMovements", requestedBranchId,
+            where("menuId", "==", menuId),
+            where("businessDate", "==", businessDate),
+            limit(10000)
+          );
+          const movementByCreatedAtQuery = branchQueryForBranch(
+            "stockMovements", requestedBranchId,
+            where("menuId", "==", menuId),
+            where("createdAt", ">=", Timestamp.fromDate(ledgerStart)),
+            where("createdAt", "<", Timestamp.fromDate(ledgerEnd)),
+            orderBy("createdAt", "desc"),
+            limit(10000)
+          );
+          const [movementByBusinessDateSnap, movementByCreatedAtSnap] = await Promise.all([
+            tx.get(movementByBusinessDateQuery),
+            tx.get(movementByCreatedAtQuery)
+          ]);
+          if (movementByBusinessDateSnap.size >= 10000 || movementByCreatedAtSnap.size >= 10000) {
+            throw new Error("Catatan pergerakan untuk menu ini melebihi batas pemeriksaan aman. Penerimaan dibatalkan agar saldo tidak salah hitung.");
           }
-          const menuMovementRows = approvalLedgerRows.filter(row =>
-            String(row.menuId || "") === menuId && movementBelongsToBusinessDate(row, businessDate));
+          const movementRowsById = new Map();
+          for (const movementSnap of [movementByBusinessDateSnap, movementByCreatedAtSnap]) {
+            movementSnap.docs.forEach(item => movementRowsById.set(item.id, {
+              id: item.id,
+              ...item.data()
+            }));
+          }
+          const menuMovementRows = [...movementRowsById.values()].filter(row =>
+            movementBelongsToBusinessDate(row, businessDate));
           const ledgerBalance = menuMovementRows.reduce((sum, row) => {
             const delta = movementStockDelta(row);
-            return Number.isSafeInteger(delta) ? sum + delta : sum;
+            if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(sum + delta)) {
+              throw new Error("Catatan ledger memiliki jumlah yang tidak valid. Penerimaan dibatalkan agar saldo tidak berubah keliru.");
+            }
+            return sum + delta;
           }, 0);
           stockBefore = Math.max(0, ledgerBalance);
         } else {
@@ -11076,7 +11105,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.8", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.3.9", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
