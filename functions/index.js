@@ -1,5 +1,5 @@
 const { onInit } = require("firebase-functions/v2/core");
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 
 // Defer Firebase Admin SDK loading and initialization until the function
 // instance starts. This keeps Firebase CLI endpoint discovery lightweight.
@@ -21,15 +21,8 @@ onInit(() => {
  * Firestore Rules tetap melindungi akses aplikasi lainnya; fungsi ini secara
  * eksplisit memverifikasi akun, status aktif, dan cabang SPV sebelum menulis.
  */
-exports.receiveStock = onCall(
-  {
-    region: "asia-southeast2",
-    timeoutSeconds: 120,
-    memory: "512MiB",
-    maxInstances: 10
-  },
-  async (call) => {
-    const actorUid = String(call.auth?.uid || "").trim();
+const processReceiveStock = async (actorUidInput, payloadInput) => {
+    const actorUid = String(actorUidInput || "").trim();
     let phase = "memverifikasi akun";
     if (!actorUid) {
       throw new HttpsError("unauthenticated", "Silakan login kembali sebelum menerima stok.", { phase });
@@ -45,7 +38,7 @@ exports.receiveStock = onCall(
 
       const isSuperadminActor = actor.role === "superadmin";
       const assignedBranchId = String(actor.branchId || "").trim();
-      const payload = call.data && typeof call.data === "object" ? call.data : {};
+      const payload = payloadInput && typeof payloadInput === "object" ? payloadInput : {};
       const suppliedBranchId = String(payload.branchId || "").trim();
       const branchId = isSuperadminActor ? suppliedBranchId : assignedBranchId;
       if (!branchId) {
@@ -363,6 +356,102 @@ exports.receiveStock = onCall(
         "Penerimaan stok gagal disimpan oleh server. Periksa log Cloud Functions receiveStock.",
         { phase, sourceCode: String(error?.code || "unknown") }
       );
+    }
+};
+
+const receiveStockFunctionOptions = {
+  region: "asia-southeast2",
+  cors: true,
+  timeoutSeconds: 120,
+  memory: "512MiB",
+  maxInstances: 10
+};
+
+// Tetap sediakan callable lama untuk kompatibilitas, tetapi aplikasi web
+// menggunakan endpoint HTTP di bawah agar kegagalan fetch/CORS dapat
+// ditampilkan dengan pesan yang dapat didiagnosis.
+exports.receiveStock = onCall(
+  receiveStockFunctionOptions,
+  async (call) => processReceiveStock(call.auth?.uid, call.data)
+);
+
+// Endpoint HTTP dengan CORS eksplisit. Token Firebase tetap wajib dan
+// diverifikasi oleh Admin SDK sebelum proses penerimaan dijalankan.
+exports.receiveStockHttp = onRequest(
+  {
+    ...receiveStockFunctionOptions,
+    cors: true,
+    invoker: "public"
+  },
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    if (req.method === "GET") {
+      return res.status(200).json({
+        ok: true,
+        function: "receiveStockHttp",
+        region: "asia-southeast2"
+      });
+    }
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        error: { status: "invalid-argument", message: "Metode HTTP tidak didukung." }
+      });
+    }
+
+    try {
+      const authorization = String(req.get("authorization") || "");
+      const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
+      if (!tokenMatch) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak ditemukan. Silakan login kembali.");
+      }
+
+      let decodedToken;
+      try {
+        decodedToken = await auth.verifyIdToken(tokenMatch[1]);
+      } catch (_) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak valid atau sudah berakhir. Silakan login kembali.");
+      }
+      const requestBody = req.body && typeof req.body === "object" ? req.body : {};
+      const payload = requestBody.data && typeof requestBody.data === "object"
+        ? requestBody.data
+        : requestBody;
+
+      const result = await processReceiveStock(decodedToken.uid, payload);
+      return res.status(200).json({ data: result });
+    } catch (error) {
+      const code = error instanceof HttpsError ? error.code : "internal";
+      const statusByCode = {
+        "invalid-argument": 400,
+        "unauthenticated": 401,
+        "permission-denied": 403,
+        "not-found": 404,
+        "already-exists": 409,
+        "failed-precondition": 409,
+        "aborted": 409,
+        "resource-exhausted": 429,
+        "unavailable": 503,
+        "deadline-exceeded": 504,
+        "internal": 500
+      };
+      const httpStatus = statusByCode[code] || 500;
+      const message = error instanceof HttpsError
+        ? error.message
+        : "Penerimaan stok gagal diproses oleh server.";
+      const details = error instanceof HttpsError && error.details
+        ? error.details
+        : null;
+
+      console.error("HTTP receiveStockHttp gagal.", {
+        code,
+        message,
+        details,
+        stack: error?.stack || null
+      });
+
+      return res.status(httpStatus).json({
+        error: { status: code, message, details }
+      });
     }
   }
 );
