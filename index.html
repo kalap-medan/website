@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.3.8">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.3.9">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.3.8">
-  <title>KALAP Management System v2.3.8</title>
+  <meta name="application-version" content="2.3.9">
+  <title>KALAP Management System v2.3.9</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1363,7 +1363,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.3.8</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.3.9</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1453,7 +1453,7 @@ function saveRememberMePreference(enabled) {
   }
 }
 
-let app, auth, db, functions, deletePartnerAuthUsersCallable, initializeBranchDataCallable;
+let app, auth, db, functions, deletePartnerAuthUsersCallable, initializeBranchDataCallable, receiveStockCallable;
 let authPersistenceReady = Promise.resolve();
 let authPersistenceMode = null;
 let currentUser = null;
@@ -2090,7 +2090,7 @@ function friendlyError(error) {
   if (code.includes("auth/weak-password")) return "Kata sandi terlalu lemah. Gunakan minimal 8 karakter.";
   if (code.includes("auth/requires-recent-login")) return "Sesi perlu diverifikasi ulang. Keluar lalu login kembali, kemudian coba ganti kata sandi.";
   if (code.includes("auth/too-many-requests")) return "Terlalu banyak percobaan. Coba lagi beberapa saat.";
-  if (code.includes("permission-denied")) return "Akses ditolak oleh Firebase. Pastikan profil users/{UID} tersedia dan active: true, role akun sesuai, serta Firestore Rules yang aktif sesuai dengan paket aplikasi.";
+  if (code.includes("permission-denied")) return error?.message || "Akses ditolak oleh Firebase. Periksa status akun, role, penempatan cabang, dan izin operasi yang sedang dijalankan.";
   if (code.includes("failed-precondition")) return error.message || "Tindakan tidak dapat diproses karena kondisi belum terpenuhi.";
   if (code.includes("already-exists")) return "Email akun tersebut sudah digunakan.";
   if (code.includes("resource-exhausted") || /quota\s*exceeded/i.test(String(error?.message || ""))) {
@@ -2955,6 +2955,19 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "receiveStock") {
+    if (payload.requestId) {
+      if (!receiveStockCallable) throw new Error("Layanan penerimaan stok belum siap. Muat ulang aplikasi.");
+      try {
+        const response = await receiveStockCallable({
+          ...payload,
+          branchId: effectiveBranchId() || payload.branchId || null
+        });
+        return response?.data || {};
+      } catch (error) {
+        try { error.kalapStockPhase = error?.details?.phase || "memproses penerimaan stok melalui server"; } catch (_) {}
+        throw error;
+      }
+    }
     let stockPhase = "memvalidasi tanggal dan akun";
     try {
     stockPhase = "memverifikasi profil Superadmin/SPV di server";
@@ -4951,6 +4964,7 @@ async function startApp() {
   functions = getFunctions(app, "asia-southeast2");
   deletePartnerAuthUsersCallable = httpsCallable(functions, "deletePartnerAuthUsers");
   initializeBranchDataCallable = httpsCallable(functions, "initializeBranchData");
+  receiveStockCallable = httpsCallable(functions, "receiveStock");
   const rememberEnabled = rememberMeEnabled();
   const rememberCheckbox = $("#login-remember");
   if (rememberCheckbox) rememberCheckbox.checked = rememberEnabled;
@@ -7654,7 +7668,7 @@ function renderRequestsPage() {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   requestCurrentPage = Math.min(Math.max(1, requestCurrentPage), pages);
   const visible = filtered.slice((requestCurrentPage - 1) * pageSize, requestCurrentPage * pageSize);
-  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(row.status || "pending"));
+  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(String(row.status || "pending").toLowerCase()));
   requestBulkCandidateIds = pendingRequests.map(row => row.id);
   if (!pendingRequests.length) requestSelectAll = false;
   const pendingCount = new Set(pendingRequests.map(row => String(row.menuId || row.id || "").trim()).filter(Boolean)).size;
@@ -7702,7 +7716,7 @@ function renderRequestsPage() {
     return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong><div class="muted request-extra">Cabang: ${escapeHtml(branchName)}</div>${requestKind}${changeDetail}${revision}</td><td>${profile.role === "partner" ? `<span class="partner-stock-positive">${integer(row.qty)} unit</span>` : `${integer(row.qty)} unit`}</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
   }).join("");
   const bulkToolbar = staffCanReceive && pendingRequests.length
-    ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan menunggu persetujuan</span></div>`
+    ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan dapat diproses</span></div>`
     : "";
   const pageNumbers = pages <= 7 ? Array.from({ length: pages }, (_, i) => i + 1)
     : [...new Set([1, Math.max(2, requestCurrentPage - 1), requestCurrentPage, Math.min(pages - 1, requestCurrentPage + 1), pages])].sort((a,b) => a-b);
@@ -10610,7 +10624,7 @@ async function acceptAllStockRequests(button) {
   }
   const requests = requestBulkCandidateIds
     .map(id => store.stockRequests.find(item => item.id === id))
-    .filter(item => item && ["pending", "revised", "expired"].includes(item.status));
+    .filter(item => item && ["pending", "revised", "expired"].includes(String(item.status || "").toLowerCase()));
   if (!requests.length) {
     requestSelectAll = false;
     renderPage();
@@ -11072,7 +11086,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.1", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.6", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});

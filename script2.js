@@ -62,7 +62,7 @@ function saveRememberMePreference(enabled) {
   }
 }
 
-let app, auth, db, functions, deletePartnerAuthUsersCallable, initializeBranchDataCallable;
+let app, auth, db, functions, deletePartnerAuthUsersCallable, initializeBranchDataCallable, receiveStockCallable;
 let authPersistenceReady = Promise.resolve();
 let authPersistenceMode = null;
 let currentUser = null;
@@ -699,7 +699,7 @@ function friendlyError(error) {
   if (code.includes("auth/weak-password")) return "Kata sandi terlalu lemah. Gunakan minimal 8 karakter.";
   if (code.includes("auth/requires-recent-login")) return "Sesi perlu diverifikasi ulang. Keluar lalu login kembali, kemudian coba ganti kata sandi.";
   if (code.includes("auth/too-many-requests")) return "Terlalu banyak percobaan. Coba lagi beberapa saat.";
-  if (code.includes("permission-denied")) return "Akses ditolak oleh Firebase. Pastikan profil users/{UID} tersedia dan active: true, role akun sesuai, serta Firestore Rules yang aktif sesuai dengan paket aplikasi.";
+  if (code.includes("permission-denied")) return error?.message || "Akses ditolak oleh Firebase. Periksa status akun, role, penempatan cabang, dan izin operasi yang sedang dijalankan.";
   if (code.includes("failed-precondition")) return error.message || "Tindakan tidak dapat diproses karena kondisi belum terpenuhi.";
   if (code.includes("already-exists")) return "Email akun tersebut sudah digunakan.";
   if (code.includes("resource-exhausted") || /quota\s*exceeded/i.test(String(error?.message || ""))) {
@@ -1564,6 +1564,19 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "receiveStock") {
+    if (payload.requestId) {
+      if (!receiveStockCallable) throw new Error("Layanan penerimaan stok belum siap. Muat ulang aplikasi.");
+      try {
+        const response = await receiveStockCallable({
+          ...payload,
+          branchId: effectiveBranchId() || payload.branchId || null
+        });
+        return response?.data || {};
+      } catch (error) {
+        try { error.kalapStockPhase = error?.details?.phase || "memproses penerimaan stok melalui server"; } catch (_) {}
+        throw error;
+      }
+    }
     let stockPhase = "memvalidasi tanggal dan akun";
     try {
     stockPhase = "memverifikasi profil Superadmin/SPV di server";
@@ -3560,6 +3573,7 @@ async function startApp() {
   functions = getFunctions(app, "asia-southeast2");
   deletePartnerAuthUsersCallable = httpsCallable(functions, "deletePartnerAuthUsers");
   initializeBranchDataCallable = httpsCallable(functions, "initializeBranchData");
+  receiveStockCallable = httpsCallable(functions, "receiveStock");
   const rememberEnabled = rememberMeEnabled();
   const rememberCheckbox = $("#login-remember");
   if (rememberCheckbox) rememberCheckbox.checked = rememberEnabled;
@@ -6263,7 +6277,7 @@ function renderRequestsPage() {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   requestCurrentPage = Math.min(Math.max(1, requestCurrentPage), pages);
   const visible = filtered.slice((requestCurrentPage - 1) * pageSize, requestCurrentPage * pageSize);
-  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(row.status || "pending"));
+  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(String(row.status || "pending").toLowerCase()));
   requestBulkCandidateIds = pendingRequests.map(row => row.id);
   if (!pendingRequests.length) requestSelectAll = false;
   const pendingCount = new Set(pendingRequests.map(row => String(row.menuId || row.id || "").trim()).filter(Boolean)).size;
@@ -6311,7 +6325,7 @@ function renderRequestsPage() {
     return `<tr>${staffCanReceive ? `<td><strong>${escapeHtml(row.partnerName || "Mitra")}</strong></td>` : ""}<td><strong>${escapeHtml(row.menuName || "—")}</strong><div class="muted request-extra">Cabang: ${escapeHtml(branchName)}</div>${requestKind}${changeDetail}${revision}</td><td>${profile.role === "partner" ? `<span class="partner-stock-positive">${integer(row.qty)} unit</span>` : `${integer(row.qty)} unit`}</td><td>${escapeHtml(row.note || "—")}</td><td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td><td>${actions}</td></tr>`;
   }).join("");
   const bulkToolbar = staffCanReceive && pendingRequests.length
-    ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan menunggu persetujuan</span></div>`
+    ? `<div class="request-bulk-toolbar"><label><input type="checkbox" id="request-select-all"><span>Terima semua stok</span></label><span class="helper-text">${integer(pendingRequests.length)} pengajuan dapat diproses</span></div>`
     : "";
   const pageNumbers = pages <= 7 ? Array.from({ length: pages }, (_, i) => i + 1)
     : [...new Set([1, Math.max(2, requestCurrentPage - 1), requestCurrentPage, Math.min(pages - 1, requestCurrentPage + 1), pages])].sort((a,b) => a-b);
@@ -9196,9 +9210,13 @@ async function acceptStockRequest(requestId, button) {
       note: `Penerimaan pengajuan mitra ${request.partnerName || ""}`, requestId
     });
     if ($("#manual-stock-input-form")) $("#modal-root").innerHTML = "";
-    toast(result.adjustmentType
-      ? `Koreksi diterima. Stok ${result.menuName} ${result.adjustmentType} ${integer(Math.abs(result.stockDelta))} unit.`
-      : `Pengajuan diterima. ${integer(result.qty)} unit ${result.menuName} ditambahkan ke stok.`, "success");
+    if (result.lockReleasePending) {
+      toast(`Stok ${result.menuName} sudah berhasil diterima dan dicatat. Pengunci pengajuan belum terlepas; jangan ulangi penerimaan. Hubungi Admin untuk membersihkan pengunci.`, "info");
+    } else {
+      toast(result.adjustmentType
+        ? `Koreksi diterima. Stok ${result.menuName} ${result.adjustmentType} ${integer(Math.abs(result.stockDelta))} unit.`
+        : `Pengajuan diterima. ${integer(result.qty)} unit ${result.menuName} ditambahkan ke stok.`, "success");
+    }
   } catch (error) {
     console.error("Penerimaan stok gagal:", { code: error?.code || "", phase: error?.kalapStockPhase || "", message: error?.message || error });
     toast(stockFirestoreError("Penerimaan stok", error), "error");
@@ -9215,7 +9233,7 @@ async function acceptAllStockRequests(button) {
   }
   const requests = requestBulkCandidateIds
     .map(id => store.stockRequests.find(item => item.id === id))
-    .filter(item => item && ["pending", "revised", "expired"].includes(item.status));
+    .filter(item => item && ["pending", "revised", "expired"].includes(String(item.status || "").toLowerCase()));
   if (!requests.length) {
     requestSelectAll = false;
     renderPage();
@@ -9243,6 +9261,7 @@ async function acceptAllStockRequests(button) {
     setBusy(button, true, "Memproses...");
     let succeeded = 0;
     const failures = [];
+    const lockWarnings = [];
     for (const request of requests) {
       const requestKey = String(request.id || "");
       if (!requestKey || activeStockApprovalIds.has(requestKey)) {
@@ -9251,7 +9270,7 @@ async function acceptAllStockRequests(button) {
       }
       activeStockApprovalIds.add(requestKey);
       try {
-        await callApi("receiveStock", {
+        const receivedResult = await callApi("receiveStock", {
           menuId: request.menuId,
           qty: Number(request.qty),
           branchId: request.branchId || store.menus.find(menu => menu.id === request.menuId)?.branchId || DEFAULT_BRANCH_ID,
@@ -9259,6 +9278,9 @@ async function acceptAllStockRequests(button) {
           requestId: request.id
         });
         succeeded += 1;
+        if (receivedResult?.lockReleasePending) {
+          lockWarnings.push(`${request.menuName || "Menu"}: stok sudah diterima, tetapi pengunci belum terlepas.`);
+        }
       } catch (error) {
         failures.push(`${request.menuName || "Menu"}: ${stockFirestoreError("Penerimaan stok", error)}`);
       } finally {
@@ -9268,6 +9290,8 @@ async function acceptAllStockRequests(button) {
     if (failures.length) {
       const details = failures.slice(0, 2).join(" · ");
       toast(`${succeeded} pengajuan berhasil disetujui, ${failures.length} gagal. ${details}`, "error");
+    } else if (lockWarnings.length) {
+      toast(`${succeeded} pengajuan stok berhasil disetujui. Periksa pengunci: ${lockWarnings.slice(0, 2).join(" · ")}`, "info");
     } else {
       toast(`${succeeded} pengajuan stok berhasil disetujui.`, "success");
     }
@@ -9671,7 +9695,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.1", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.6", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
@@ -9799,4 +9823,3 @@ setInterval(() => {
 }, 60000);
 
 startApp();
-

@@ -1,7 +1,7 @@
 {
   "name": "KALAP",
   "short_name": "KALAP",
-  "description": "KALAP Management System v2.3.7",
+  "description": "KALAP Management System v2.3.9",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
