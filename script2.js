@@ -1101,7 +1101,8 @@ async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "s
   if (!allowedRoles.includes(String(liveProfile.role || ""))) {
     throw new Error(`Role profil Firestore tidak sesuai. Ditemukan: ${String(liveProfile.role || "kosong")}. Diizinkan: ${allowedRoles.join(" / ")}.`);
   }
-  if (profile?.uid !== actorUid || profile?.role !== liveProfile.role || profile?.active !== true) {
+  if (profile?.uid !== actorUid || profile?.role !== liveProfile.role || profile?.active !== true
+    || String(profile?.branchId || "") !== String(liveProfile.branchId || "")) {
     profile = { uid: actorUid, ...liveProfile };
   }
   return profile;
@@ -1570,12 +1571,22 @@ async function callApi(name, payload = {}) {
     requireRole("superadmin", "spv");
     const isSuperadminActor = liveStaffProfile.role === "superadmin";
     const requestId = payload.requestId ? String(payload.requestId) : null;
-    const requestedBranchId = String(payload.branchId || effectiveBranchId() || "").trim();
+    const assignedBranchId = String(liveStaffProfile.branchId || "").trim();
+    // SPV selalu menggunakan cabang yang tersimpan pada profil server, bukan
+    // branchId dari UI/payload. Superadmin tetap dapat memilih workspace cabang.
+    const requestedBranchId = isSuperadminActor
+      ? String(payload.branchId || effectiveBranchId() || "").trim()
+      : assignedBranchId;
     if (!requestedBranchId) throw new Error("Pilih cabang sebelum menerima atau memasukkan stok.");
+    if (!isSuperadminActor && payload.branchId
+      && String(payload.branchId).trim() !== assignedBranchId) {
+      throw new Error("Akun SPV hanya dapat menerima stok pada cabang yang ditugaskan.");
+    }
     const todayKey = jakartaDateKey(new Date());
-    // Penerimaan oleh Superadmin selalu dicatat pada hari berjalan, walaupun
-    // pengajuan Mitra berasal dari tanggal sebelumnya atau sudah kedaluwarsa.
-    const businessDate = requestId && isSuperadminActor
+    // Penerimaan pengajuan oleh Admin maupun SPV dicatat pada hari berjalan.
+    // Pengajuan yang sudah kedaluwarsa tetap dapat diproses oleh SPV cabang
+    // terkait tanpa mengubah kembali tanggal operasional yang telah ditutup.
+    const businessDate = requestId
       ? todayKey : String(payload.businessDate || todayKey).trim();
     const selectedDate = dateFromKey(businessDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)
@@ -1635,21 +1646,35 @@ async function callApi(name, payload = {}) {
       if (isPartnerStockMenu(preflightMenu)
         && String(preflightMenu.stockBusinessDate || "") !== businessDate) {
         stockPhase = "membaca ledger menu dan cabang terpilih dari server sebelum transaksi";
-        // Hindari query rentang createdAt di tahap penerimaan karena kombinasi
-        // branchId + menuId + rentang tanggal membutuhkan composite index yang
-        // harus aktif di proyek Firebase. Dua filter kesetaraan ini dapat
-        // memakai index merging single-field Firestore; tanggal bisnis disaring
-        // lokal setelah data menu/cabang yang tepat diambil dari server.
-        const movementLedgerQuery = branchQueryForBranch(
-          "stockMovements", requestedBranchId,
-          where("menuId", "==", menuId),
-          limit(10000)
-        );
-        const movementLedgerSnap = await getDocsFromServer(movementLedgerQuery);
-        if (movementLedgerSnap.size >= 10000) {
+        // Ambil ledger untuk cabang, menu, dan tanggal terkait saja. Query pertama
+        // mencakup dokumen baru serta jadwal stok; query kedua mempertahankan
+        // kompatibilitas catatan lama yang belum memiliki field businessDate.
+        // Kedua jalur memakai composite index yang sudah ada di firestore.indexes.json.
+        const ledgerStart = dateFromKey(businessDate);
+        const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
+        const movementLedgerQueries = [
+          branchQueryForBranch(
+            "stockMovements", requestedBranchId,
+            where("menuId", "==", menuId),
+            where("businessDate", "==", businessDate),
+            limit(10000)
+          ),
+          branchQueryForBranch(
+            "stockMovements", requestedBranchId,
+            where("menuId", "==", menuId),
+            where("createdAt", ">=", ledgerStart),
+            where("createdAt", "<", ledgerEnd),
+            orderBy("createdAt", "desc"),
+            limit(10000)
+          )
+        ];
+        const movementLedgerSnaps = await Promise.all(movementLedgerQueries.map(query => getDocsFromServer(query)));
+        const movementLedgerDocs = new Map();
+        movementLedgerSnaps.forEach(snapshot => snapshot.docs.forEach(item => movementLedgerDocs.set(item.id, item)));
+        if (movementLedgerDocs.size >= 10000) {
           throw new Error("Catatan ledger untuk menu ini melebihi 9.999 pergerakan. Penerimaan dibatalkan agar saldo tidak salah hitung.");
         }
-        preparedLedgerRows = movementLedgerSnap.docs
+        preparedLedgerRows = [...movementLedgerDocs.values()]
           .map(item => ({ id: item.id, ...item.data() }))
           .filter(row => movementBelongsToBusinessDate(row, businessDate));
       }
@@ -1698,9 +1723,8 @@ async function callApi(name, payload = {}) {
         if (requestBranchId !== requestedBranchId || String(menu.branchId || DEFAULT_BRANCH_ID) !== requestedBranchId) {
           throw new Error("Cabang pengajuan tidak cocok dengan cabang menu. Muat ulang data cabang sebelum menerima stok.");
         }
-        const requestStillOpen = ["pending", "revised"].includes(requestData.status)
-          || (isSuperadminActor && requestData.status === "expired");
-        if (requestBusinessDate !== businessDate && !isSuperadminActor) {
+        const requestStillOpen = ["pending", "revised", "expired"].includes(requestData.status);
+        if (requestBusinessDate !== businessDate && !isSuperadminActor && requestData.status !== "expired") {
           throw new Error("Pengajuan dari hari sebelumnya sudah kedaluwarsa. Mitra perlu membuat pengajuan baru.");
         }
         if (!requestStillOpen || requestData.menuId !== menuId
@@ -6251,8 +6275,7 @@ function renderRequestsPage() {
   const actionHeader = staffCanReceive ? `<button type="button" class="btn btn-primary" id="open-manual-stock-input">＋ Input</button>` : "";
   const rows = visible.map(row => {
     const status = row.status || "pending";
-    const canProcess = staffCanReceive && (["pending", "revised"].includes(status)
-      || (profile.role === "superadmin" && status === "expired"));
+    const canProcess = staffCanReceive && ["pending", "revised", "expired"].includes(status);
     const isAdjustment = row.requestType === "adjustment";
     const previousQty = Number(row.previousQty || 0);
     const changeLabel = row.changeType === "ditambah" ? "Ditambah"
@@ -9156,12 +9179,14 @@ async function acceptStockRequest(requestId, button) {
   const requestKey = String(requestId || "");
   if (requestBulkApprovalRunning || !requestKey || activeStockApprovalIds.has(requestKey)) return;
   const request = store.stockRequests.find(item => item.id === requestKey);
-  if (!request || (!["pending", "revised"].includes(request.status)
-    && !(profile?.role === "superadmin" && request.status === "expired"))) return;
+  if (!request || !["pending", "revised", "expired"].includes(request.status)) return;
   const requestMenu = store.menus.find(menu => menu.id === request.menuId);
   const targetBranchId = String(request.branchId || requestMenu?.branchId || DEFAULT_BRANCH_ID);
   if (profile?.role === "superadmin" && effectiveBranchId() !== targetBranchId) {
     return toast(`Pilih workspace ${partnerBranchName(targetBranchId)} terlebih dahulu untuk menerima pengajuan ini.`, "info");
+  }
+  if (profile?.role === "spv" && String(effectiveBranchId() || "") !== targetBranchId) {
+    return toast("Pengajuan ini bukan milik cabang yang ditugaskan pada akun SPV.", "error");
   }
   activeStockApprovalIds.add(requestKey);
   setBusy(button, true, "Menyimpan...");
@@ -9647,7 +9672,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.0", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.1", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});

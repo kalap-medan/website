@@ -1012,7 +1012,7 @@ service cloud.firestore {
             ]))
           ||
           // Penerimaan stok harus membuat movement yang cocok dan melepaskan kunci menu.
-          (resource.data.status in ['pending', 'revised']
+          (resource.data.status in ['pending', 'revised', 'expired']
             && request.resource.data.status == 'received'
             && request.resource.data.receivedBy == request.auth.uid
             && request.resource.data.receivedAt == request.time
@@ -1185,8 +1185,12 @@ service cloud.firestore {
       // Pembuatan/pembaruan lock tetap menjadi hak Superadmin; penghapusan untuk
       // SPV hanya boleh dilakukan setelah request yang persis sama sudah received.
       allow create, update: if isSuperadmin();
-      allow get: if isStaff() && branchDataMatches(resource.data)
-        || (isPartner()
+      allow get: if (isStaff() && (
+          // SPV perlu dapat memeriksa lock yang memang tidak ada, misalnya
+          // setelah pengajuan lama kedaluwarsa dan lock sudah dilepas.
+          !exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
+          || branchDataMatches(resource.data)
+        )) || (isPartner()
           && (!exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
             || resource.data.partnerId == myProfile().partnerId));
       allow list: if isStaff() && branchDataMatches(resource.data);
