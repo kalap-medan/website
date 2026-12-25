@@ -17,6 +17,358 @@ onInit(() => {
 });
 
 /**
+ * Persetujuan pengajuan stok Mitra dijalankan sebagai transaksi server.
+ * Firestore Rules tetap melindungi akses aplikasi lainnya; fungsi ini secara
+ * eksplisit memverifikasi akun, status aktif, dan cabang SPV sebelum menulis.
+ */
+exports.receiveStock = onCall(
+  {
+    region: "asia-southeast2",
+    timeoutSeconds: 120,
+    memory: "512MiB",
+    maxInstances: 10
+  },
+  async (call) => {
+    const actorUid = String(call.auth?.uid || "").trim();
+    let phase = "memverifikasi akun";
+    if (!actorUid) {
+      throw new HttpsError("unauthenticated", "Silakan login kembali sebelum menerima stok.", { phase });
+    }
+
+    try {
+      const { FieldValue, Timestamp } = require("firebase-admin/firestore");
+      const actorSnap = await db.collection("users").doc(actorUid).get();
+      const actor = actorSnap.exists ? actorSnap.data() : null;
+      if (!actor || actor.active !== true || !["superadmin", "spv"].includes(String(actor.role || ""))) {
+        throw new HttpsError("permission-denied", "Akun tidak memiliki izin penerimaan stok. Periksa profil users/{UID}, status aktif, dan role.", { phase });
+      }
+
+      const isSuperadminActor = actor.role === "superadmin";
+      const assignedBranchId = String(actor.branchId || "").trim();
+      const payload = call.data && typeof call.data === "object" ? call.data : {};
+      const suppliedBranchId = String(payload.branchId || "").trim();
+      const branchId = isSuperadminActor ? suppliedBranchId : assignedBranchId;
+      if (!branchId) {
+        throw new HttpsError("failed-precondition", "Pilih cabang terlebih dahulu sebelum menerima stok.", { phase: "memvalidasi cabang" });
+      }
+      if (!isSuperadminActor && suppliedBranchId && suppliedBranchId !== assignedBranchId) {
+        throw new HttpsError("permission-denied", "Akun SPV hanya dapat menerima stok pada cabang yang ditugaskan.", { phase: "memvalidasi cabang" });
+      }
+
+      phase = "memvalidasi cabang aktif";
+      const branchSnap = await db.collection("branches").doc(branchId).get();
+      if (!branchSnap.exists || branchSnap.data()?.active !== true) {
+        throw new HttpsError("failed-precondition", "Cabang tidak ditemukan atau sudah dinonaktifkan.", { phase });
+      }
+
+      const payloadRequestId = String(payload.requestId || "").trim();
+      const menuId = String(payload.menuId || "").trim();
+      if (!payloadRequestId || !menuId) {
+        throw new HttpsError("invalid-argument", "ID pengajuan dan ID menu wajib tersedia.", { phase: "memvalidasi data pengajuan" });
+      }
+
+      const todayKey = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit"
+      }).format(new Date());
+      const actorName = String(actor.displayName || actor.email || "Pengguna").trim() || "Pengguna";
+      const actorRef = db.collection("users").doc(actorUid);
+      const branchRef = db.collection("branches").doc(branchId);
+      const menuRef = db.collection("menus").doc(menuId);
+      const requestRef = db.collection("stockRequests").doc(payloadRequestId);
+      const lockRef = db.collection("stockRequestLocks").doc(menuId);
+      const closingId = branchId === "cabang-1" ? todayKey : `${branchId}__${todayKey}`;
+      const closingRef = db.collection("dailyClosings").doc(closingId);
+      const movementRef = db.collection("stockMovements").doc();
+      let releaseLockAfterCommit = false;
+
+      const isPartnerStockMenu = (menu) => {
+        if (String(menu?.partnerId || "").trim()) return true;
+        const partnerName = String(menu?.partnerName || "").trim();
+        return Boolean(partnerName && !["—", "-", "–", "N/A"].includes(partnerName));
+      };
+      const timestampDate = (value) => {
+        if (!value) return null;
+        if (typeof value.toDate === "function") return value.toDate();
+        const date = value instanceof Date ? value : new Date(value);
+        return Number.isNaN(date.getTime()) ? null : date;
+      };
+      const timestampDayKey = (value) => {
+        const date = timestampDate(value);
+        if (!date) return "";
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit"
+        }).format(date);
+      };
+      const movementBusinessDate = (row) => {
+        const key = String(row?.businessDate || "").trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : timestampDayKey(row?.createdAt);
+      };
+      const movementStockDelta = (row) => {
+        if (!row || row.voided === true) return 0;
+        const qty = Math.max(0, Number(row.qty || 0));
+        if (row.type === "in" || row.type === "sale_cancel") return qty;
+        if (row.type === "sale") return -qty;
+        if (["adjustment", "reset"].includes(String(row.type || ""))) return Number(row.adjustmentDelta || 0);
+        return 0;
+      };
+      const movementBelongsToBusinessDate = (row, dateKey) => {
+        if (movementBusinessDate(row) !== dateKey) return false;
+        if (row?.scheduledForFuture === true) return true;
+        const createdAt = timestampDate(row?.createdAt);
+        if (!createdAt) return true;
+        const start = new Date(`${dateKey}T00:00:00.000+07:00`);
+        const end = new Date(start.getTime() + 86400000);
+        return createdAt.getTime() >= start.getTime() && createdAt.getTime() < end.getTime();
+      };
+
+      phase = "memvalidasi pengajuan, menu, dan cabang";
+      const result = await db.runTransaction(async (tx) => {
+        // Semua pembacaan dokumen dilakukan sebelum penulisan transaksi.
+        const [actorCheckSnap, branchCheckSnap, menuSnap, requestSnap, lockSnap, closingSnap] = await Promise.all([
+          tx.get(actorRef), tx.get(branchRef), tx.get(menuRef), tx.get(requestRef), tx.get(lockRef), tx.get(closingRef)
+        ]);
+        const currentActor = actorCheckSnap.exists ? actorCheckSnap.data() : null;
+        if (!currentActor || currentActor.active !== true
+          || !["superadmin", "spv"].includes(String(currentActor.role || ""))
+          || currentActor.role !== actor.role) {
+          throw new HttpsError("permission-denied", "Akun tidak lagi aktif atau hak akses berubah. Silakan login kembali.", { phase: "memverifikasi akun dalam transaksi" });
+        }
+        if (!isSuperadminActor && String(currentActor.branchId || "").trim() !== assignedBranchId) {
+          throw new HttpsError("permission-denied", "Penempatan cabang akun SPV berubah. Muat ulang sesi akun sebelum menerima stok.", { phase: "memverifikasi cabang akun" });
+        }
+        if (!branchCheckSnap.exists || branchCheckSnap.data()?.active !== true) {
+          throw new HttpsError("failed-precondition", "Cabang tidak ditemukan atau sudah dinonaktifkan.", { phase: "memvalidasi cabang aktif" });
+        }
+        if (!menuSnap.exists) {
+          throw new HttpsError("not-found", "Menu tidak ditemukan.", { phase });
+        }
+        if (!requestSnap.exists) {
+          throw new HttpsError("not-found", "Pengajuan stok tidak ditemukan.", { phase });
+        }
+
+        const menu = menuSnap.data();
+        const requestData = requestSnap.data();
+        const menuBranchId = String(menu.branchId || "cabang-1");
+        const requestBranchId = String(requestData.branchId || menuBranchId);
+        if (menuBranchId !== branchId || requestBranchId !== branchId || requestData.menuId !== menuId) {
+          throw new HttpsError("permission-denied", "Pengajuan atau menu bukan milik cabang yang ditugaskan pada akun.", { phase });
+        }
+        if (menu.active === false && !isSuperadminActor) {
+          throw new HttpsError("failed-precondition", "Menu ini sudah nonaktif dan tidak dapat menerima stok.", { phase });
+        }
+        if (!["pending", "revised", "expired"].includes(String(requestData.status || ""))) {
+          throw new HttpsError("failed-precondition", "Pengajuan stok sudah diproses atau tidak lagi menunggu persetujuan.", { phase });
+        }
+        const requestBusinessDate = String(requestData.businessDate || timestampDayKey(requestData.createdAt));
+        if (requestBusinessDate !== todayKey && !isSuperadminActor && requestData.status !== "expired") {
+          throw new HttpsError("failed-precondition", "Pengajuan dari hari sebelumnya sudah kedaluwarsa. Mitra perlu membuat pengajuan baru.", { phase });
+        }
+        if (!isSuperadminActor && requestData.partnerId !== menu.partnerId) {
+          throw new HttpsError("permission-denied", "Mitra pada pengajuan tidak cocok dengan menu.", { phase });
+        }
+        if (lockSnap.exists) {
+          const lockData = lockSnap.data();
+          const lockBranchId = String(lockData.branchId || menuBranchId);
+          if (lockBranchId !== branchId) {
+            throw new HttpsError("permission-denied", "Pengunci stok terdaftar pada cabang lain.", { phase });
+          }
+          if (!isSuperadminActor && String(lockData.requestId || "") !== payloadRequestId) {
+            throw new HttpsError("failed-precondition", "Menu sedang dikunci oleh pengajuan stok lain.", { phase });
+          }
+        }
+        const closingStatus = closingSnap.exists ? String(closingSnap.data()?.status || "") : "open";
+        if (!isSuperadminActor && ["closing", "closed", "reopening"].includes(closingStatus)) {
+          throw new HttpsError("failed-precondition", "Closing harian sudah dilakukan. Pengajuan stok tidak dapat diterima sebelum tanggal dibuka kembali.", { phase });
+        }
+
+        let qty = Number(requestData.qty);
+        if (!Number.isInteger(qty) || qty < 1 || qty > 100000) {
+          throw new HttpsError("failed-precondition", "Jumlah pada pengajuan tidak valid.", { phase });
+        }
+        let stockDelta = qty;
+        let movementQty = qty;
+        let movementType = "in";
+        let adjustmentType = null;
+        let baseRequestRef = null;
+        let baseRequestData = null;
+
+        if (requestData.requestType === "adjustment") {
+          const baseRequestId = String(requestData.baseRequestId || "").trim();
+          if (!baseRequestId) {
+            throw new HttpsError("failed-precondition", "Catatan stok sumber untuk koreksi ini tidak ditemukan.", { phase });
+          }
+          baseRequestRef = db.collection("stockRequests").doc(baseRequestId);
+          const baseRequestSnap = await tx.get(baseRequestRef);
+          if (!baseRequestSnap.exists) {
+            throw new HttpsError("failed-precondition", "Riwayat stok sumber sudah tidak tersedia.", { phase });
+          }
+          baseRequestData = baseRequestSnap.data();
+          if (baseRequestData.status !== "received"
+            || (!isSuperadminActor && baseRequestData.latestAdjustmentRequestId)) {
+            throw new HttpsError("failed-precondition", "Riwayat stok sumber sudah tidak tersedia atau sudah dikoreksi melalui pengajuan lain.", { phase });
+          }
+          if (baseRequestData.menuId !== menuId
+            || (!isSuperadminActor && baseRequestData.partnerId !== requestData.partnerId)
+            || String(baseRequestData.branchId || menuBranchId) !== branchId) {
+            throw new HttpsError("failed-precondition", "Riwayat koreksi tidak cocok dengan cabang, menu, dan mitra.", { phase });
+          }
+          const baseBusinessDate = String(baseRequestData.businessDate || timestampDayKey(baseRequestData.receivedAt || baseRequestData.createdAt));
+          if (baseBusinessDate !== todayKey && !isSuperadminActor) {
+            throw new HttpsError("failed-precondition", "Koreksi stok dari hari sebelumnya tidak dapat diterapkan ke stok hari ini. Buat pengajuan stok baru.", { phase });
+          }
+          stockDelta = Number(requestData.deltaQty);
+          if (!Number.isSafeInteger(stockDelta) || stockDelta === 0) {
+            throw new HttpsError("failed-precondition", "Selisih penyesuaian stok tidak valid.", { phase });
+          }
+          movementType = "adjustment";
+          movementQty = Math.abs(stockDelta);
+          adjustmentType = stockDelta > 0 ? "ditambah" : "dikurang";
+        }
+
+        let stockBefore;
+        if (isPartnerStockMenu(menu) && String(menu.stockBusinessDate || "") !== todayKey) {
+          phase = "membaca ledger stok untuk cabang, menu, dan tanggal berjalan";
+          const start = new Date(`${todayKey}T00:00:00.000+07:00`);
+          const end = new Date(start.getTime() + 86400000);
+          const movementCollection = db.collection("stockMovements");
+          const ledgerQueries = [
+            movementCollection.where("branchId", "==", branchId)
+              .where("menuId", "==", menuId)
+              .where("businessDate", "==", todayKey)
+              .limit(10000),
+            movementCollection.where("branchId", "==", branchId)
+              .where("menuId", "==", menuId)
+              .where("createdAt", ">=", Timestamp.fromDate(start))
+              .where("createdAt", "<", Timestamp.fromDate(end))
+              .orderBy("createdAt", "desc")
+              .limit(10000)
+          ];
+          const ledgerSnaps = await Promise.all(ledgerQueries.map((query) => tx.get(query)));
+          const movementMap = new Map();
+          ledgerSnaps.forEach((snapshot) => snapshot.docs.forEach((docSnap) => movementMap.set(docSnap.id, docSnap)));
+          if (movementMap.size >= 10000) {
+            throw new HttpsError("resource-exhausted", "Catatan ledger menu melebihi batas pemeriksaan aman.", { phase });
+          }
+          const ledgerRows = [...movementMap.values()]
+            .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+            .filter((row) => movementBelongsToBusinessDate(row, todayKey));
+          const ledgerBalance = ledgerRows.reduce((sum, row) => {
+            const delta = movementStockDelta(row);
+            if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(sum + delta)) {
+              throw new HttpsError("failed-precondition", "Catatan ledger memiliki jumlah tidak valid. Penerimaan dibatalkan agar saldo tidak keliru.", { phase });
+            }
+            return sum + delta;
+          }, 0);
+          stockBefore = Math.max(0, ledgerBalance);
+        } else {
+          stockBefore = Math.max(0, Number(menu.stock || 0));
+        }
+
+        const stockAfter = stockBefore + stockDelta;
+        if (!Number.isSafeInteger(stockBefore) || !Number.isSafeInteger(stockAfter) || stockAfter < 0) {
+          throw new HttpsError("failed-precondition", stockDelta < 0
+            ? `Stok tersedia hanya ${stockBefore} unit. Pengurangan ${Math.abs(stockDelta)} unit tidak dapat dilakukan karena stok tidak mencukupi.`
+            : "Jumlah stok melebihi batas angka yang aman.", { phase });
+        }
+
+        const now = FieldValue.serverTimestamp();
+        phase = "menulis saldo menu, riwayat stok, dan status pengajuan secara atomik";
+        const menuUpdate = {
+          stock: stockAfter,
+          updatedAt: now,
+          lastMovementId: movementRef.id
+        };
+        if (isPartnerStockMenu(menu)) menuUpdate.stockBusinessDate = todayKey;
+        tx.update(menuRef, menuUpdate);
+
+        tx.create(movementRef, {
+          type: movementType,
+          qty: movementQty,
+          businessDate: todayKey,
+          ...(movementType === "adjustment" ? { adjustmentDelta: stockDelta, changeType: adjustmentType } : {}),
+          menuId,
+          menuName: String(menu.name || "Menu"),
+          partnerId: menu.partnerId || null,
+          partnerName: menu.partnerName || "—",
+          stockBefore,
+          stockAfter,
+          note: String(payload.note || (movementType === "adjustment" ? `Koreksi stok mitra: ${adjustmentType}` : "")),
+          source: movementType === "adjustment" ? "partner_stock_adjustment" : "partner_request",
+          branchId,
+          requestId: payloadRequestId,
+          actorUid,
+          actorName,
+          createdAt: now
+        });
+
+        tx.update(requestRef, {
+          status: "received",
+          receivedAt: now,
+          receivedBy: actorUid,
+          receivedByName: actorName,
+          receivedQty: qty,
+          receivedDelta: stockDelta,
+          movementId: movementRef.id
+        });
+        if (baseRequestRef) {
+          tx.update(baseRequestRef, {
+            latestAdjustmentRequestId: payloadRequestId,
+            adjustmentAcceptedAt: now,
+            adjustmentAcceptedBy: actorUid
+          });
+        }
+        releaseLockAfterCommit = lockSnap.exists && String(lockSnap.data()?.requestId || "") === payloadRequestId;
+
+        return {
+          menuName: String(menu.name || "Menu"),
+          stockBefore,
+          stockAfter,
+          qty,
+          stockDelta,
+          requestId: payloadRequestId,
+          adjustmentType,
+          businessDate: todayKey,
+          movementId: movementRef.id
+        };
+      });
+
+      if (releaseLockAfterCommit) {
+        phase = "melepas pengunci pengajuan";
+        try {
+          const latestLockSnap = await lockRef.get();
+          if (latestLockSnap.exists && String(latestLockSnap.data()?.requestId || "") === payloadRequestId) {
+            await lockRef.delete();
+          }
+        } catch (lockError) {
+          console.error("Penerimaan stok sudah tersimpan tetapi lock belum terhapus.", {
+            actorUid, branchId, requestId: payloadRequestId,
+            code: lockError?.code || "unknown", message: lockError?.message || "unknown"
+          });
+          result.lockReleasePending = true;
+        }
+      }
+
+      return result;
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      console.error("Cloud Function receiveStock gagal.", {
+        actorUid,
+        phase,
+        code: error?.code || "unknown",
+        message: error?.message || "unknown",
+        stack: error?.stack || null
+      });
+      throw new HttpsError(
+        "internal",
+        "Penerimaan stok gagal disimpan oleh server. Periksa log Cloud Functions receiveStock.",
+        { phase, sourceCode: String(error?.code || "unknown") }
+      );
+    }
+  }
+);
+
+
+/**
  * Menghapus identitas login Firebase Authentication milik Mitra.
  * Penghapusan dokumen Firestore dan seluruh data operasional tetap dilakukan
  * oleh alur deletePartnerRecordsPermanently pada aplikasi web.
