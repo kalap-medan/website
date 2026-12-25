@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.3.7">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.3.8">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.3.7">
-  <title>KALAP Management System v2.3.7</title>
+  <meta name="application-version" content="2.3.8">
+  <title>KALAP Management System v2.3.8</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1363,7 +1363,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.3.7</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.3.8</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -7654,7 +7654,7 @@ function renderRequestsPage() {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   requestCurrentPage = Math.min(Math.max(1, requestCurrentPage), pages);
   const visible = filtered.slice((requestCurrentPage - 1) * pageSize, requestCurrentPage * pageSize);
-  const pendingRequests = filtered.filter(row => ["pending", "revised"].includes(row.status || "pending"));
+  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(row.status || "pending"));
   requestBulkCandidateIds = pendingRequests.map(row => row.id);
   if (!pendingRequests.length) requestSelectAll = false;
   const pendingCount = new Set(pendingRequests.map(row => String(row.menuId || row.id || "").trim()).filter(Boolean)).size;
@@ -10610,8 +10610,7 @@ async function acceptAllStockRequests(button) {
   }
   const requests = requestBulkCandidateIds
     .map(id => store.stockRequests.find(item => item.id === id))
-    .filter(item => item && (["pending", "revised"].includes(item.status)
-      || (profile?.role === "superadmin" && item.status === "expired")));
+    .filter(item => item && ["pending", "revised", "expired"].includes(item.status));
   if (!requests.length) {
     requestSelectAll = false;
     renderPage();

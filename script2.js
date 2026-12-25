@@ -6263,7 +6263,7 @@ function renderRequestsPage() {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   requestCurrentPage = Math.min(Math.max(1, requestCurrentPage), pages);
   const visible = filtered.slice((requestCurrentPage - 1) * pageSize, requestCurrentPage * pageSize);
-  const pendingRequests = filtered.filter(row => ["pending", "revised"].includes(row.status || "pending"));
+  const pendingRequests = filtered.filter(row => ["pending", "revised", "expired"].includes(row.status || "pending"));
   requestBulkCandidateIds = pendingRequests.map(row => row.id);
   if (!pendingRequests.length) requestSelectAll = false;
   const pendingCount = new Set(pendingRequests.map(row => String(row.menuId || row.id || "").trim()).filter(Boolean)).size;
@@ -9215,8 +9215,7 @@ async function acceptAllStockRequests(button) {
   }
   const requests = requestBulkCandidateIds
     .map(id => store.stockRequests.find(item => item.id === id))
-    .filter(item => item && (["pending", "revised"].includes(item.status)
-      || (profile?.role === "superadmin" && item.status === "expired")));
+    .filter(item => item && ["pending", "revised", "expired"].includes(item.status));
   if (!requests.length) {
     requestSelectAll = false;
     renderPage();
