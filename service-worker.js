@@ -1,4 +1,4 @@
-const CACHE_NAME = "kalap-shell-2.4.6";
+const CACHE_NAME = "kalap-shell-2.4.7";
 const CORE_SHELL = ["./", "./index.html", "./manifest.webmanifest"];
 const OPTIONAL_ASSETS = ["./icons/kalap-192.png", "./icons/kalap-512.png", "./icons/kalap-icon.svg"];
 

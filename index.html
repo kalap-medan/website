@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="KALAP">
   <link rel="icon" type="image/svg+xml" href="./icons/kalap-icon.svg">
   <link rel="apple-touch-icon" href="./icons/kalap-192.png">
-  <link rel="manifest" href="./manifest.webmanifest?v=2.3.9">
+  <link rel="manifest" href="./manifest.webmanifest?v=2.4.0">
   <meta name="description" content="Sistem operasional KALAP — dashboard, kasir, stok, mitra, dan keuangan.">
-  <meta name="application-version" content="2.3.9">
-  <title>KALAP Management System v2.3.9</title>
+  <meta name="application-version" content="2.4.0">
+  <title>KALAP Management System v2.4.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -1363,7 +1363,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <nav id="side-nav" class="side-nav" aria-label="Navigasi utama"></nav>
       <div class="sidebar-bottom">
         <div class="sidebar-help"><span class="help-icon">?</span><div><strong>Butuh bantuan?</strong><small>Hubungi Admin</small><a class="sidebar-help-phone" href="tel:087877297446" aria-label="Telepon Admin 087877297446">087877297446</a></div></div>
-        <div class="sidebar-version">KALAP System <span>v2.3.9</span></div>
+        <div class="sidebar-version">KALAP System <span>v2.4.0</span></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
@@ -1416,6 +1416,12 @@ const firebaseConfig = {
   appId: "1:912640400162:web:92ce27d35e0ece5531237b",
   measurementId: "G-Y4DQ04YTCH"
 };
+
+// Endpoint HTTP menerima stok. Endpoint ini memakai wilayah Cloud Functions
+// yang sama dengan fungsi server dan memverifikasi ID token Firebase.
+const RECEIVE_STOCK_HTTP_REGION = "asia-southeast2";
+const RECEIVE_STOCK_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveStockHttp`;
 
 // Perbaikan: jangan membandingkan config dengan nilai project tertentu.
 // Konfigurasi yang valid adalah config yang terisi dan bukan placeholder.
@@ -2956,17 +2962,65 @@ async function callApi(name, payload = {}) {
 
   if (name === "receiveStock") {
     if (payload.requestId) {
-      if (!receiveStockCallable) throw new Error("Layanan penerimaan stok belum siap. Muat ulang aplikasi.");
+      if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
+      const requestPayload = {
+        ...payload,
+        branchId: effectiveBranchId() || payload.branchId || null
+      };
+      const phaseLabel = "menghubungi server penerimaan stok";
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 60000);
+      let response;
+
       try {
-        const response = await receiveStockCallable({
-          ...payload,
-          branchId: effectiveBranchId() || payload.branchId || null
+        const idToken = await currentUser.getIdToken();
+        response = await fetch(RECEIVE_STOCK_HTTP_URL, {
+          method: "POST",
+          mode: "cors",
+          credentials: "omit",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${idToken}`
+          },
+          body: JSON.stringify({ data: requestPayload }),
+          signal: controller.signal
         });
-        return response?.data || {};
-      } catch (error) {
-        try { error.kalapStockPhase = error?.details?.phase || "memproses penerimaan stok melalui server"; } catch (_) {}
+      } catch (fetchError) {
+        const detail = fetchError?.name === "AbortError"
+          ? "Permintaan ke server penerimaan stok melewati batas 60 detik."
+          : `Browser tidak menerima respons dari server penerimaan stok (${fetchError?.message || "Failed to fetch"}). Periksa endpoint Cloud Functions, CORS, dan koneksi perangkat.`;
+        const error = new Error(detail);
+        error.code = "functions/unavailable";
+        error.kalapStockPhase = phaseLabel;
+        error.cause = fetchError;
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      const responseText = await response.text();
+      let responseBody = null;
+      try { responseBody = responseText ? JSON.parse(responseText) : null; } catch (_) {}
+
+      if (!response.ok) {
+        const serverError = responseBody?.error || {};
+        const error = new Error(serverError.message
+          || (response.status === 404
+            ? "Endpoint receiveStockHttp belum ditemukan. Deploy Cloud Function receiveStockHttp terlebih dahulu."
+            : `Server penerimaan stok mengembalikan HTTP ${response.status}.`));
+        error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
+        error.details = serverError.details || {};
+        error.kalapStockPhase = error.details?.phase || "memvalidasi dan menyimpan penerimaan di server";
         throw error;
       }
+
+      if (!responseBody || !responseBody.data || typeof responseBody.data !== "object") {
+        const error = new Error("Server merespons, tetapi format hasil penerimaan stok tidak sesuai.");
+        error.code = "functions/internal";
+        error.kalapStockPhase = "membaca respons server penerimaan stok";
+        throw error;
+      }
+      return responseBody.data;
     }
     let stockPhase = "memvalidasi tanggal dan akun";
     try {
