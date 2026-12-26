@@ -1613,10 +1613,14 @@ async function callApi(name, payload = {}) {
 
       if (!response.ok) {
         const serverError = responseBody?.error || {};
-        const error = new Error(serverError.message
+        const baseMessage = serverError.message
           || (response.status === 404
             ? "Endpoint receiveStockHttp belum ditemukan. Deploy Cloud Function receiveStockHttp terlebih dahulu."
-            : `Server penerimaan stok mengembalikan HTTP ${response.status}.`));
+            : `Server penerimaan stok mengembalikan HTTP ${response.status}.`);
+        const diagnosticMessage = String(serverError.details?.sourceMessage || "").trim();
+        const error = new Error(diagnosticMessage
+          ? `${baseMessage} Detail teknis server: ${diagnosticMessage.slice(0, 220)}`
+          : baseMessage);
         error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
         error.details = serverError.details || {};
         error.kalapStockPhase = error.details?.phase || "memvalidasi dan menyimpan penerimaan di server";
@@ -9749,7 +9753,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.6", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.8", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});

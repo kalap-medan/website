@@ -1,0 +1,23 @@
+KALAP 2.4.1 — PERBAIKAN PEMBACAAN LEDGER PENERIMAAN SPV
+
+PERUBAHAN
+- Pembacaan ledger tidak lagi memakai query komposit branchId + menuId + tanggal di dalam Firestore transaction.
+- Ledger harian disiapkan sebelum transaction melalui dua query tanggal dengan indeks field tunggal (businessDate dan createdAt), lalu difilter ketat menurut menu dan cabang di server.
+- Data gerakan lama tanpa branchId diperlakukan sebagai cabang-1, mengikuti default cabang aplikasi.
+- Saldo, stockBusinessDate, lastMovementId, dan updatedAt dari menu diverifikasi ulang di dalam transaction. Jika berubah saat ledger dibaca, transaksi dibatalkan aman agar saldo tidak salah.
+- Pesan kesalahan menyertakan diagnostik sumber yang lebih jelas.
+- Semua fungsi Cloud Functions lama tetap dipertahankan.
+
+PEMASANGAN
+1. Ekstrak paket, lalu timpa file proyek dengan struktur folder yang sama.
+2. Dari CMD:
+   cd /d D:\KALAP
+3. Deploy fungsi:
+   firebase deploy --only functions:receiveStockHttp --project kalap-63628
+4. Publish index.html, script2.js, manifest.webmanifest, dan service-worker.js ke GitHub Pages. File konfigurasi/asset lain dalam paket tetap dipertahankan.
+5. Pastikan service-worker.js versi cache 2.4.8 ikut ter-publish. Tutup aplikasi KALAP, bersihkan cache situs bila perlu, buka ulang, lalu tes satu pengajuan SPV.
+
+CATATAN
+- Perbaikan ledger ini tidak memerlukan deploy Firestore Rules atau indeks komposit tambahan.
+- Endpoint GET hanya menguji keterjangkauan. Pengujian akhir tetap dilakukan dengan satu transaksi SPV.
+- Jika masih gagal, pesan error sekarang menampilkan diagnostik server yang lebih spesifik. Jangan mengulangi tombol penerimaan sebelum status pengajuan diperiksa.
