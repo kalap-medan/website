@@ -250,6 +250,11 @@ let chartInstances = [];
 let unsubscribers = [];
 let pageScopedUnsubscribers = [];
 let pageSubscriptionKey = "";
+let stockRequestsPageUnsubscriber = null;
+let requestPageMenuDetailsCache = new Map();
+let requestPageMenuDetailsLoadToken = 0;
+let requestPageMenusPartial = false;
+let requestMenuCatalogFullPromise = null;
 let closingSummariesDateKey = "";
 let dailyClosingHistoryUnsubscriber = null;
 let menusLoaded = false;
@@ -3463,6 +3468,79 @@ function openRenameBranchModal(branchId) {
   $("#rename-branch-name", root)?.focus();
 }
 
+function openDeleteBranchModal(branchId) {
+  if (profile?.role !== "superadmin") return;
+  const branch = branches.find(item => item.id === String(branchId));
+  if (!branch) return toast("Cabang tidak ditemukan.", "error");
+  if (branch.id === DEFAULT_BRANCH_ID || branch.isDefault === true) {
+    return toast("Cabang utama tidak dapat dihapus karena menjadi tempat data operasional lama KALAP.", "error");
+  }
+  if (branches.length <= 1) return toast("Cabang aktif terakhir tidak dapat dihapus.", "error");
+  const root = $("#modal-root");
+  root.innerHTML = `<div class="modal-backdrop" data-branch-delete-backdrop><section class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-branch-title"><div class="modal-head"><div><h2 id="delete-branch-title">Hapus cabang</h2><p>Cabang <strong>${escapeHtml(branch.name || "")}</strong> akan dikeluarkan dari daftar cabang aktif. Data menu, transaksi, stok, laporan, dan riwayat tetap disimpan. Pindahkan akun SPV/Kasir yang masih ditugaskan ke cabang ini sebelum menghapusnya.</p></div><button type="button" class="modal-close" data-branch-delete-close aria-label="Tutup">×</button></div><form id="delete-branch-form" data-branch-id="${escapeHtml(branch.id)}"><div class="form-field"><label for="delete-branch-confirm-name">Ketik nama cabang untuk mengonfirmasi</label><input id="delete-branch-confirm-name" name="confirmName" maxlength="80" autocomplete="off" required placeholder="${escapeHtml(branch.name || "Nama cabang")}"></div><div class="form-actions"><button type="button" class="btn btn-light" data-branch-delete-close>Batal</button><button type="submit" class="btn btn-danger">Hapus cabang</button></div></form></section></div>`;
+  root.querySelectorAll("[data-branch-delete-close], [data-branch-delete-backdrop]").forEach(element => element.addEventListener("click", event => {
+    if (event.target === element || element.matches("[data-branch-delete-close]")) root.innerHTML = "";
+  }));
+  root.querySelector("#delete-branch-form")?.addEventListener("submit", deleteBranchSubmit);
+  root.querySelector("#delete-branch-confirm-name")?.focus();
+}
+
+async function deleteBranchSubmit(event) {
+  event.preventDefault();
+  if (profile?.role !== "superadmin") return;
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const branchId = String(form.dataset.branchId || "");
+  const branch = branches.find(item => item.id === branchId);
+  if (!branch) return toast("Cabang tidak ditemukan atau sudah tidak aktif.", "error");
+  if (branchId === DEFAULT_BRANCH_ID || branch.isDefault === true) return toast("Cabang utama tidak dapat dihapus.", "error");
+  if (branches.length <= 1) return toast("Cabang aktif terakhir tidak dapat dihapus.", "error");
+  const confirmName = String(new FormData(form).get("confirmName") || "").trim();
+  if (confirmName.toLocaleLowerCase("id-ID") !== String(branch.name || "").trim().toLocaleLowerCase("id-ID")) {
+    return toast("Nama cabang yang diketik belum cocok.", "error");
+  }
+  setBusy(button, true, "Menghapus...");
+  try {
+    const branchRef = firestoreDoc(db, "branches", branchId);
+    const [liveBranchSnap, assignedUsersSnap] = await Promise.all([
+      getDocFromServer(branchRef),
+      getDocsFromServer(firestoreQuery(collection(db, "users"), where("branchId", "==", branchId)))
+    ]);
+    if (!liveBranchSnap.exists() || liveBranchSnap.data()?.active !== true) {
+      throw new Error("Cabang sudah tidak aktif atau telah dihapus sebelumnya.");
+    }
+    const assignedStaff = assignedUsersSnap.docs
+      .map(item => ({ id: item.id, ...item.data() }))
+      .filter(user => user.active !== false && ["spv", "cashier"].includes(String(user.role || "")));
+    if (assignedStaff.length) {
+      const roleSummary = `${assignedStaff.length} akun SPV/Kasir aktif`;
+      throw new Error(`Cabang masih digunakan oleh ${roleSummary}. Pindahkan akun tersebut ke cabang aktif lain melalui Akun Pengguna sebelum menghapus cabang ini.`);
+    }
+    await updateDoc(branchRef, {
+      active: false,
+      deletedAt: serverTimestamp(),
+      deletedBy: profile.uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: profile.uid
+    });
+    const verifiedSnap = await getDocFromServer(branchRef);
+    if (!verifiedSnap.exists() || verifiedSnap.data()?.active !== false) {
+      throw new Error("Firebase belum mengonfirmasi penonaktifan cabang. Muat ulang daftar cabang sebelum mencoba lagi.");
+    }
+    branches = branches.filter(item => item.id !== branchId);
+    $("#modal-root").innerHTML = "";
+    branchMenuExpanded = false;
+    if (selectedBranchId === branchId) await switchAdminBranch(null);
+    else renderNav();
+    toast(`Cabang ${branch.name || "terpilih"} berhasil dihapus dari daftar cabang aktif. Data historis tetap tersimpan.`, "success");
+  } catch (error) {
+    console.error("Branch delete failed", error);
+    toast(`Cabang gagal dihapus: ${friendlyError(error)}`, "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 async function renameBranchSubmit(event, branchId) {
   event.preventDefault();
   if (profile?.role !== "superadmin") return;
@@ -3511,7 +3589,7 @@ function openCreateBranchModal() {
   const branchHelp = isNamingDefaultPlaceholder
     ? "Cabang 1 masih memakai nama bawaan. Nama yang kamu simpan di sini akan mengganti nama Cabang 1 yang sudah menampung data lama, bukan membuat cabang kedua. Setelah itu, tombol ini digunakan untuk menambah cabang berikutnya."
     : defaultBranch
-      ? "Buat ruang operasional baru. Akun SPV/Kasir dapat ditempatkan ke cabang ini saat dibuat. Nama cabang yang sudah ada dapat diubah melalui tombol Ubah pada daftar cabang."
+      ? "Buat ruang operasional baru. Akun SPV/Kasir dapat ditempatkan ke cabang ini saat dibuat. Nama cabang yang sudah ada dapat diubah melalui ikon pensil pada daftar cabang."
       : "Cabang pertama akan menjadi cabang utama dan menerima data operasional lama yang sudah ada di KALAP.";
   const modalTitle = isNamingDefaultPlaceholder ? "Tetapkan nama cabang pertama" : "Tambah cabang";
   const submitLabel = isNamingDefaultPlaceholder ? "Simpan nama cabang" : "Simpan cabang";
@@ -3847,6 +3925,14 @@ async function subscribeClosingSummaries(dateKey = selectedClosingDateKey) {
 
 function stopPageSubscriptions() {
   safeUnsubscribe(pageScopedUnsubscribers);
+  if (stockRequestsPageUnsubscriber) {
+    try { stockRequestsPageUnsubscriber(); } catch (_) {}
+    stockRequestsPageUnsubscriber = null;
+  }
+  requestPageMenuDetailsLoadToken += 1;
+  requestPageMenuDetailsCache = new Map();
+  requestPageMenusPartial = false;
+  requestMenuCatalogFullPromise = null;
   safeUnsubscribe(monthUnsubscribers);
   safeUnsubscribe(dashboardUnsubscribers);
   safeUnsubscribe(dashboardTodayUnsubscribers);
@@ -3956,19 +4042,95 @@ function subscribePartnerDirectory() {
     ]
   );
 }
-function subscribeStockRequestsForPage() {
+function subscribeStockRequestsForPage(dateKey = stockDailyDateKey) {
+  if (stockRequestsPageUnsubscriber) {
+    try { stockRequestsPageUnsubscriber(); } catch (_) {}
+    stockRequestsPageUnsubscriber = null;
+  }
   if (["superadmin", "spv"].includes(profile?.role)) {
-    pageScopedUnsubscribers.push(onSnapshot(branchQuery("stockRequests", orderBy("createdAt", "desc"), limit(1000)), snap => {
-      store.stockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+    const subscribedDateKey = String(dateKey || stockDailyDateKey || jakartaDateKey(new Date()));
+    const start = dateFromKey(subscribedDateKey);
+    const end = new Date(start.getTime() + 86400000);
+    // Query pertama membaca dokumen baru melalui tanggal operasional. Query kedua
+    // menangkap data lama yang belum memiliki businessDate, tetap pada tanggal dibuat.
+    const requestQueries = [
+      branchQuery("stockRequests", where("businessDate", "==", subscribedDateKey), limit(1000)),
+      branchQuery("stockRequests",
+        where("createdAt", ">=", Timestamp.fromDate(start)),
+        where("createdAt", "<", Timestamp.fromDate(end)),
+        orderBy("createdAt", "desc"), limit(1000))
+    ];
+    requestPageMenuDetailsLoadToken += 1;
+    stockRequestsPageUnsubscriber = subscribeMergedDocumentQueries(requestQueries, rows => {
+      if (subscribedDateKey !== stockDailyDateKey || activePage !== "requests") return;
+      const menuLoadToken = ++requestPageMenuDetailsLoadToken;
+      store.stockRequests = sortNewest(rows);
       updateRequestNavBadge();
-      renderIfPage("requests", "dashboard");
-    }, onDataErrorFor("Pengajuan stok SPV")));
+      renderIfPage("requests");
+      void loadRequestPageMenuDetails(rows, subscribedDateKey, menuLoadToken);
+    }, false, null, (error, queryIndex) => onDataError(error,
+      queryIndex === 0 ? "Pengajuan berdasarkan tanggal operasional" : "Pengajuan lama berdasarkan tanggal dibuat"));
   } else if (profile?.role === "partner" && profile.partnerId) {
-    pageScopedUnsubscribers.push(onSnapshot(branchQuery("stockRequests", where("partnerId", "==", profile.partnerId), limit(1000)), snap => {
+    stockRequestsPageUnsubscriber = onSnapshot(branchQuery("stockRequests", where("partnerId", "==", profile.partnerId), limit(1000)), snap => {
       store.stockRequests = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
       renderIfPage("requests", "partnerHome", "partnerSales");
-    }, onDataError));
+    }, onDataError);
   }
+}
+
+async function loadRequestPageMenuDetails(requestRows, dateKey, loadToken) {
+  if (!requestPageMenusPartial || !Array.isArray(requestRows)) return;
+  const menuIds = [...new Set(requestRows.map(row => String(row.menuId || "").trim()).filter(Boolean))];
+  if (!menuIds.length) {
+    if (loadToken === requestPageMenuDetailsLoadToken && dateKey === stockDailyDateKey && activePage === "requests") {
+      store.menus = [];
+      renderIfPage("requests");
+    }
+    return;
+  }
+  const missingIds = menuIds.filter(id => !requestPageMenuDetailsCache.has(id));
+  // Limit concurrent document reads so a busy date cannot overwhelm the browser.
+  for (let offset = 0; offset < missingIds.length; offset += 25) {
+    const chunk = missingIds.slice(offset, offset + 25);
+    const results = await Promise.all(chunk.map(async menuId => {
+      try {
+        const menuSnap = await getDoc(firestoreDoc(db, "menus", menuId));
+        return [menuId, menuSnap.exists() ? { id: menuSnap.id, ...menuSnap.data() } : null];
+      } catch (error) {
+        console.warn(`Detail menu ${menuId} pada halaman pengajuan tidak dapat dibaca:`, error);
+        return [menuId, null];
+      }
+    }));
+    results.forEach(([id, menu]) => requestPageMenuDetailsCache.set(id, menu));
+    if (loadToken !== requestPageMenuDetailsLoadToken || dateKey !== stockDailyDateKey || activePage !== "requests") return;
+  }
+  if (!requestPageMenusPartial) return;
+  store.menus = menuIds.map(id => requestPageMenuDetailsCache.get(id)).filter(Boolean)
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
+  renderIfPage("requests");
+}
+
+async function ensureFullRequestMenuCatalog() {
+  if (menusLoaded && !requestPageMenusPartial) return true;
+  if (requestMenuCatalogFullPromise) return requestMenuCatalogFullPromise;
+  requestMenuCatalogFullPromise = new Promise((resolve, reject) => {
+    let initialResolved = false;
+    const menuQuery = branchQuery("menus", orderBy("name", "asc"), limit(3000));
+    const unsubscribe = onSnapshot(menuQuery, { includeMetadataChanges: true }, snapshot => {
+      store.menus = snapshot.docs.map(item => ({ id: item.id, ...item.data() }))
+        .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
+      menusLoaded = true;
+      menusDataFromDailyCache = snapshot.metadata?.fromCache === true;
+      requestPageMenusPartial = false;
+      if (!initialResolved) { initialResolved = true; resolve(true); }
+      renderIfPage("requests");
+    }, error => {
+      if (!initialResolved) { initialResolved = true; reject(error); }
+      else onDataError(error, "Katalog menu untuk input stok manual");
+    });
+    pageScopedUnsubscribers.push(unsubscribe);
+  }).finally(() => { requestMenuCatalogFullPromise = null; });
+  return requestMenuCatalogFullPromise;
 }
 
 function subscribeLabelRequestsForPage() {
@@ -4041,8 +4203,15 @@ function startPageSubscriptions(page) {
   pageSubscriptionKey = page;
   const role = profile.role;
   const staff = ["superadmin", "spv"].includes(role);
-  const needsMenus = ["pos", "stock", "newMenu", "partners", "requests", "labels", "partnerHome", "partnerMenu", "partnerSales", "partnerSticker"].includes(page);
-  const needsPartners = ["stock", "newMenu", "partners", "requests", "labels", "partnerTransfers"].includes(page);
+  const needsMenus = ["pos", "stock", "newMenu", "partners", "labels", "partnerHome", "partnerMenu", "partnerSales", "partnerSticker"].includes(page)
+    || (page === "requests" && role === "partner");
+  const needsPartners = ["stock", "newMenu", "partners", "labels", "partnerTransfers"].includes(page);
+  if (page === "requests" && staff) {
+    store.menus = [];
+    menusLoaded = false;
+    requestPageMenusPartial = true;
+    requestPageMenuDetailsCache = new Map();
+  }
   if (needsMenus) subscribeMenuCatalog();
   if (needsPartners) subscribePartnerDirectory();
 
@@ -4857,7 +5026,7 @@ function navItems() {
         { id: "stock", label: "Menu & persediaan", icon: ICONS.stock },
         { id: "closing", label: "Closing harian", icon: ICONS.closing },
         { id: "requests", label: "Pengajuan stok harian", icon: ICONS.requests, badge: pendingStockRequestCount() },
-        { id: "labels", label: "Cetak label", icon: ICONS.labels, badge: pendingLabelPrintRequestCount() },
+        { id: "labels", label: "Cetak stiker", icon: ICONS.labels, badge: pendingLabelPrintRequestCount() },
         { id: "finance", label: "Keuangan cabang", icon: ICONS.finance },
         { section: "AKUN" }, { id: "profile", label: "Profil saya", icon: "♙" }
       ];
@@ -4866,6 +5035,7 @@ function navItems() {
         { type: "branches" },
         { section: "KATALOG MENU" }, { id: "stock", label: "Menu & persediaan", icon: ICONS.stock },
         { id: "newMenu", label: "Menu baru", icon: ICONS.newMenu },
+        { id: "labels", label: "Cetak stiker", icon: ICONS.labels, badge: pendingLabelPrintRequestCount() },
         { section: "PENGELOLAAN PUSAT" }, { id: "partners", label: "Mitra", icon: ICONS.partners },
         { id: "accounts", label: "Akun pengguna", icon: ICONS.accounts },
         { id: "finance", label: "Keuangan seluruh cabang", icon: ICONS.finance },
@@ -4888,7 +5058,7 @@ function navItems() {
 }
 function renderBranchNavMenu() {
   const selected = selectedBranch();
-  const rows = branches.map(branch => `<div class="branch-nav-row"><button type="button" class="branch-nav-option ${branch.id === selectedBranchId ? "active" : ""}" data-branch-select="${escapeHtml(branch.id)}"><span class="branch-option-dot"></span><span>${escapeHtml(branch.name || "Cabang tanpa nama")}</span>${branch.id === selectedBranchId ? '<span class="branch-option-check">✓</span>' : ""}</button><button type="button" class="branch-nav-rename" data-branch-rename="${escapeHtml(branch.id)}" title="Ubah nama ${escapeHtml(branch.name || "cabang")}" aria-label="Ubah nama cabang ${escapeHtml(branch.name || "")}">Ubah</button></div>`).join("");
+  const rows = branches.map(branch => `<div class="branch-nav-row"><button type="button" class="branch-nav-option ${branch.id === selectedBranchId ? "active" : ""}" data-branch-select="${escapeHtml(branch.id)}"><span class="branch-option-dot" aria-hidden="true"></span><span>${escapeHtml(branch.name || "Cabang tanpa nama")}</span>${branch.id === selectedBranchId ? '<span class="branch-option-check">✓</span>' : ""}</button><div class="branch-nav-action-wrap"><button type="button" class="branch-nav-action" data-branch-actions-toggle="${escapeHtml(branch.id)}" aria-label="Opsi cabang ${escapeHtml(branch.name || "")}" aria-expanded="false" title="Opsi cabang"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button><div class="branch-nav-action-menu" data-branch-actions-menu="${escapeHtml(branch.id)}" role="menu" hidden><button type="button" data-branch-delete-option="${escapeHtml(branch.id)}" role="menuitem">Hapus cabang</button><button type="button" data-branch-rename-option="${escapeHtml(branch.id)}" role="menuitem">Ganti nama cabang</button></div></div></div>`).join("");
   return `<div class="branch-nav-wrap"><button type="button" class="nav-link branch-nav-toggle ${selectedBranchId ? "active" : ""}" data-branch-menu-toggle aria-expanded="${branchMenuExpanded ? "true" : "false"}"><span class="nav-icon">⌂</span><span class="nav-link-label">Cabang${selected ? ` · ${escapeHtml(selected.name || "")}` : ""}</span><span class="branch-chevron">${branchMenuExpanded ? "⌃" : "⌄"}</span></button><div class="branch-nav-list ${branchMenuExpanded ? "" : "hidden"}">${rows || '<div class="branch-nav-empty">Belum ada cabang.</div>'}<button type="button" class="branch-nav-create" data-create-branch><span>＋</span> Tambah Cabang</button></div></div>`;
 }
 function updateRequestNavBadge() {
@@ -4927,7 +5097,7 @@ function updateLabelPrintNavBadge() {
         button.appendChild(badge);
       }
       badge.textContent = count > 99 ? "99+" : integer(count);
-      button.setAttribute("aria-label", `Cetak label, ${integer(count)} pengajuan stiker menunggu dicetak`);
+      button.setAttribute("aria-label", `Cetak stiker, ${integer(count)} pengajuan stiker menunggu dicetak`);
     } else {
       badge?.remove();
       button.removeAttribute("aria-label");
@@ -4940,12 +5110,30 @@ function renderNav() {
     ? `<div class="nav-section-label">${item.section}</div>`
     : item.type === "branches" ? renderBranchNavMenu()
     : item.central ? `<button type="button" class="nav-link" data-central-dashboard><span class="nav-icon">${item.icon}</span><span class="nav-link-label">${item.label}</span></button>`
-    : `<button class="nav-link ${activePage === item.id ? "active" : ""}" data-nav="${item.id}"${Number(item.badge || 0) > 0 ? ` aria-label="${item.id === "labels" ? `Cetak label, ${integer(item.badge)} pengajuan stiker menunggu dicetak` : `${escapeHtml(item.label)}, ${integer(item.badge)} menu menunggu keputusan`}"` : ""}><span class="nav-icon">${item.icon}</span><span class="nav-link-label">${item.label}</span>${Number(item.badge || 0) > 0 ? `<span class="nav-badge" data-nav-badge="${item.id}">${Number(item.badge) > 99 ? "99+" : integer(item.badge)}</span>` : ""}</button>`).join("");
+    : `<button class="nav-link ${activePage === item.id ? "active" : ""}" data-nav="${item.id}"${Number(item.badge || 0) > 0 ? ` aria-label="${item.id === "labels" ? `Cetak stiker, ${integer(item.badge)} pengajuan stiker menunggu dicetak` : `${escapeHtml(item.label)}, ${integer(item.badge)} menu menunggu keputusan`}"` : ""}><span class="nav-icon">${item.icon}</span><span class="nav-link-label">${item.label}</span>${Number(item.badge || 0) > 0 ? `<span class="nav-badge" data-nav-badge="${item.id}">${Number(item.badge) > 99 ? "99+" : integer(item.badge)}</span>` : ""}</button>`).join("");
   root.querySelector("[data-branch-menu-toggle]")?.addEventListener("click", () => { branchMenuExpanded = !branchMenuExpanded; renderNav(); });
   root.querySelectorAll("[data-branch-select]").forEach(button => button.addEventListener("click", () => switchAdminBranch(button.dataset.branchSelect)));
-  root.querySelectorAll("[data-branch-rename]").forEach(button => button.addEventListener("click", event => {
+  root.querySelectorAll("[data-branch-actions-toggle]").forEach(button => button.addEventListener("click", event => {
     event.stopPropagation();
-    openRenameBranchModal(button.dataset.branchRename);
+    const branchId = button.dataset.branchActionsToggle;
+    const menu = root.querySelector(`[data-branch-actions-menu="${CSS.escape(branchId)}"]`);
+    const shouldOpen = Boolean(menu?.hidden);
+    root.querySelectorAll("[data-branch-actions-menu]").forEach(item => { item.hidden = true; });
+    root.querySelectorAll("[data-branch-actions-toggle]").forEach(item => item.setAttribute("aria-expanded", "false"));
+    if (menu && shouldOpen) {
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+    }
+  }));
+  root.querySelectorAll("[data-branch-rename-option]").forEach(button => button.addEventListener("click", event => {
+    event.stopPropagation();
+    button.closest("[data-branch-actions-menu]")?.setAttribute("hidden", "");
+    openRenameBranchModal(button.dataset.branchRenameOption);
+  }));
+  root.querySelectorAll("[data-branch-delete-option]").forEach(button => button.addEventListener("click", event => {
+    event.stopPropagation();
+    button.closest("[data-branch-actions-menu]")?.setAttribute("hidden", "");
+    openDeleteBranchModal(button.dataset.branchDeleteOption);
   }));
   root.querySelector("[data-create-branch]")?.addEventListener("click", openCreateBranchModal);
   root.querySelector("[data-central-dashboard]")?.addEventListener("click", () => switchAdminBranch(null));
@@ -4957,7 +5145,7 @@ function renderPage() {
     dashboard: profile.role === "spv" ? "Dashboard SPV" : (profile.role === "superadmin" && selectedBranch() ? `Dashboard ${selectedBranch().name}` : "Dashboard Pusat"),
     pos: "POS Kasir", profile: "Profil saya", partnerTransfers: "Transferan mitra", transactions: "Riwayat transaksi",
     stock: profile.role === "spv" ? "Pemantauan stok" : "Menu & persediaan", newMenu: "Menu baru", closing: "Closing harian", partners: "Manajemen mitra", accounts: "Akun pengguna",
-    finance: "Keuangan", requests: "Pengajuan dan Stok Harian", labels: "Cetak label", partnerHome: "Dashboard mitra", partnerMenu: "Menu saya", partnerSales: "Penjualan saya", partnerSticker: "Cetak stiker"
+    finance: "Keuangan", requests: "Pengajuan dan Stok Harian", labels: "Cetak stiker", partnerHome: "Dashboard mitra", partnerMenu: "Menu saya", partnerSales: "Penjualan saya", partnerSticker: "Cetak stiker"
   };
   $("#breadcrumb-current").textContent = titles[activePage] || "Dashboard";
   destroyCharts();
@@ -4987,6 +5175,7 @@ function renderPage() {
 }
 function showPage(page) {
   if (page === "closing" && !["superadmin", "spv"].includes(profile?.role)) return toast("Halaman ini hanya dapat diakses Admin dan SPV.", "error");
+  if (page === "labels" && !["superadmin", "spv"].includes(profile?.role)) return toast("Cetak stiker hanya dapat diakses Admin dan SPV.", "error");
   if (page === "partnerTransfers" && profile?.role !== "superadmin") return toast("Transferan mitra hanya dapat diakses Admin.", "error");
   if (page === "newMenu" && (profile?.role !== "superadmin" || selectedBranchId)) return toast("Menu baru hanya dapat dikelola Superadmin dari halaman pusat.", "error");
   if (page === "profile" && profile?.role === "partner") return toast("Pengaturan profil tidak tersedia untuk akun Mitra.", "error");
@@ -6565,7 +6754,7 @@ function renderLabelsPage() {
     ${groupedQueueHtml || `<div class="table-empty">Belum ada pengajuan cetak stiker dari Mitra.</div>`}
     <div class="helper-text" style="margin-top:12px">Pengajuan dikelompokkan berdasarkan Mitra. Klik Cetak pada menu yang ingin dicetak; jumlah stiker mengikuti permintaan Mitra.</div>
   </section>` : "";
-  return `${pageHeading("Cetak label", "", `<span class="status neutral">30 × 40 mm</span>`)}
+  return `${pageHeading("Cetak stiker", "", `<span class="status neutral">30 × 40 mm</span>`)}
     ${stickerQueuePanel}
     <section class="panel">${panelHeader("Pilih beberapa label", `${integer(menus.length)} menu aktif · ${integer(partners.length)} mitra`)}
       ${menus.length ? `<form id="label-print-form" class="label-selector-grid">
@@ -6877,6 +7066,7 @@ function attachPageEvents() {
     requestCurrentPage = 1;
     requestSearchQuery = "";
     requestSelectAll = false;
+    if (["superadmin", "spv"].includes(profile?.role)) subscribeStockRequestsForPage(stockDailyDateKey);
     subscribeStockDailyDate(stockDailyDateKey);
   });
   $("#stock-daily-search")?.addEventListener("input", event => {
@@ -9454,8 +9644,21 @@ async function deleteReceivedStockRequest(requestId, button) {
   finally { setBusy(button, false); }
 }
 
-async function openManualStockInputModal() {
+async function openManualStockInputModal(event) {
   if (!["superadmin", "spv"].includes(profile?.role)) return toast("Input stok manual hanya dapat dilakukan Admin/SPV.", "error");
+  const triggerButton = event?.currentTarget || $("#open-manual-stock-input");
+  if (!menusLoaded || requestPageMenusPartial) {
+    setBusy(triggerButton, true, "Memuat menu...");
+    try {
+      await ensureFullRequestMenuCatalog();
+    } catch (error) {
+      console.error("Katalog menu untuk input manual gagal dimuat:", error);
+      toast(`Katalog menu gagal dimuat: ${friendlyError(error)}`, "error");
+      setBusy(triggerButton, false);
+      return;
+    }
+    setBusy(triggerButton, false);
+  }
   const targetBusinessDate = String(stockDailyDateKey || jakartaDateKey(new Date()));
   const todayBusinessDate = jakartaDateKey(new Date());
   if (targetBusinessDate < todayBusinessDate) return toast("Input stok hanya dapat dilakukan untuk hari ini atau tanggal yang akan datang.", "error");
@@ -9856,6 +10059,7 @@ setInterval(() => {
       // Daily listeners are active only while a page that consumes them is open.
       if (["superadmin", "spv", "partner"].includes(profile.role)
         && ["requests", "stock", "partnerSales"].includes(activePage)) subscribeStockDailyDate(currentDay);
+      if (activePage === "requests" && ["superadmin", "spv"].includes(profile.role)) subscribeStockRequestsForPage(currentDay);
       if (["superadmin", "spv", "cashier"].includes(profile.role)
         && ["pos", "stock", "requests"].includes(activePage)) subscribeTodayClosing(currentDay);
       if (profile.role === "partner" && activePage === "partnerHome") subscribePartnerDailySummary(currentDay);
