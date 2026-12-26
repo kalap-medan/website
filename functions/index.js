@@ -113,6 +113,62 @@ const processReceiveStock = async (actorUidInput, payloadInput) => {
         const end = new Date(start.getTime() + 86400000);
         return createdAt.getTime() >= start.getTime() && createdAt.getTime() < end.getTime();
       };
+      const stockVersion = (menu) => {
+        const updatedAt = timestampDate(menu?.updatedAt);
+        return {
+          stock: Number(menu?.stock || 0),
+          stockBusinessDate: String(menu?.stockBusinessDate || ""),
+          lastMovementId: String(menu?.lastMovementId || ""),
+          updatedAtMs: updatedAt ? updatedAt.getTime() : null
+        };
+      };
+      const sameStockVersion = (left, right) =>
+        left.stock === right.stock
+        && left.stockBusinessDate === right.stockBusinessDate
+        && left.lastMovementId === right.lastMovementId
+        && left.updatedAtMs === right.updatedAtMs;
+
+      // Siapkan ledger sebelum transaksi. Query komposit di dalam transaction
+      // bisa gagal ketika indeks gabungan belum terpasang pada proyek. Di sini
+      // hanya dipakai indeks tunggal tanggal, lalu cabang/menu disaring di server.
+      // Versi saldo menu diperiksa ulang di dalam transaction agar ledger tidak
+      // digunakan bila ada penjualan/pergerakan stok yang terjadi bersamaan.
+      phase = "memeriksa saldo awal menu dari server";
+      const preflightMenuSnap = await menuRef.get();
+      if (!preflightMenuSnap.exists) {
+        throw new HttpsError("not-found", "Menu tidak ditemukan.", { phase });
+      }
+      const preflightMenu = preflightMenuSnap.data();
+      const preflightStockVersion = stockVersion(preflightMenu);
+      let preparedLedgerRows = null;
+
+      if (isPartnerStockMenu(preflightMenu) && String(preflightMenu.stockBusinessDate || "") !== todayKey) {
+        phase = "membaca ledger harian dari server";
+        const start = new Date(`${todayKey}T00:00:00.000+07:00`);
+        const end = new Date(start.getTime() + 86400000);
+        const movementCollection = db.collection("stockMovements");
+        const ledgerQueries = [
+          movementCollection.where("businessDate", "==", todayKey).limit(10001),
+          movementCollection.where("createdAt", ">=", Timestamp.fromDate(start))
+            .where("createdAt", "<", Timestamp.fromDate(end))
+            .orderBy("createdAt", "desc")
+            .limit(10001)
+        ];
+        const ledgerSnaps = await Promise.all(ledgerQueries.map((query) => query.get()));
+        if (ledgerSnaps.some((snapshot) => snapshot.size > 10000)) {
+          throw new HttpsError("resource-exhausted", "Pergerakan stok harian melebihi 10.000 catatan. Penerimaan dibatalkan agar saldo tidak salah hitung.", { phase });
+        }
+        const movementMap = new Map();
+        ledgerSnaps.forEach((snapshot) => snapshot.docs.forEach((docSnap) => movementMap.set(docSnap.id, docSnap)));
+        preparedLedgerRows = [...movementMap.values()]
+          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+          .filter((row) => {
+            const rowBranchId = String(row.branchId || "cabang-1").trim();
+            return rowBranchId === branchId
+              && String(row.menuId || "").trim() === menuId
+              && movementBelongsToBusinessDate(row, todayKey);
+          });
+      }
 
       phase = "memvalidasi pengajuan, menu, dan cabang";
       const result = await db.runTransaction(async (tx) => {
@@ -141,6 +197,9 @@ const processReceiveStock = async (actorUidInput, payloadInput) => {
 
         const menu = menuSnap.data();
         const requestData = requestSnap.data();
+        if (!sameStockVersion(stockVersion(menu), preflightStockVersion)) {
+          throw new HttpsError("aborted", "Saldo menu berubah ketika ledger sedang dibaca. Muat ulang pengajuan lalu coba terima kembali.", { phase: "memvalidasi ulang saldo menu" });
+        }
         const menuBranchId = String(menu.branchId || "cabang-1");
         const requestBranchId = String(requestData.branchId || menuBranchId);
         if (menuBranchId !== branchId || requestBranchId !== branchId || requestData.menuId !== menuId) {
@@ -220,32 +279,11 @@ const processReceiveStock = async (actorUidInput, payloadInput) => {
 
         let stockBefore;
         if (isPartnerStockMenu(menu) && String(menu.stockBusinessDate || "") !== todayKey) {
-          phase = "membaca ledger stok untuk cabang, menu, dan tanggal berjalan";
-          const start = new Date(`${todayKey}T00:00:00.000+07:00`);
-          const end = new Date(start.getTime() + 86400000);
-          const movementCollection = db.collection("stockMovements");
-          const ledgerQueries = [
-            movementCollection.where("branchId", "==", branchId)
-              .where("menuId", "==", menuId)
-              .where("businessDate", "==", todayKey)
-              .limit(10000),
-            movementCollection.where("branchId", "==", branchId)
-              .where("menuId", "==", menuId)
-              .where("createdAt", ">=", Timestamp.fromDate(start))
-              .where("createdAt", "<", Timestamp.fromDate(end))
-              .orderBy("createdAt", "desc")
-              .limit(10000)
-          ];
-          const ledgerSnaps = await Promise.all(ledgerQueries.map((query) => tx.get(query)));
-          const movementMap = new Map();
-          ledgerSnaps.forEach((snapshot) => snapshot.docs.forEach((docSnap) => movementMap.set(docSnap.id, docSnap)));
-          if (movementMap.size >= 10000) {
-            throw new HttpsError("resource-exhausted", "Catatan ledger menu melebihi batas pemeriksaan aman.", { phase });
+          phase = "memvalidasi dan menghitung ledger menu untuk tanggal berjalan";
+          if (!Array.isArray(preparedLedgerRows)) {
+            throw new HttpsError("aborted", "Ledger stok belum berhasil disiapkan. Muat ulang pengajuan lalu coba kembali.", { phase });
           }
-          const ledgerRows = [...movementMap.values()]
-            .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
-            .filter((row) => movementBelongsToBusinessDate(row, todayKey));
-          const ledgerBalance = ledgerRows.reduce((sum, row) => {
+          const ledgerBalance = preparedLedgerRows.reduce((sum, row) => {
             const delta = movementStockDelta(row);
             if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(sum + delta)) {
               throw new HttpsError("failed-precondition", "Catatan ledger memiliki jumlah tidak valid. Penerimaan dibatalkan agar saldo tidak keliru.", { phase });
@@ -344,17 +382,19 @@ const processReceiveStock = async (actorUidInput, payloadInput) => {
       return result;
     } catch (error) {
       if (error instanceof HttpsError) throw error;
+      const sourceCode = String(error?.code || "unknown");
+      const sourceMessage = String(error?.message || "unknown").replace(/\s+/g, " ").slice(0, 300);
       console.error("Cloud Function receiveStock gagal.", {
         actorUid,
         phase,
-        code: error?.code || "unknown",
-        message: error?.message || "unknown",
+        code: sourceCode,
+        message: sourceMessage,
         stack: error?.stack || null
       });
       throw new HttpsError(
         "internal",
-        "Penerimaan stok gagal disimpan oleh server. Periksa log Cloud Functions receiveStock.",
-        { phase, sourceCode: String(error?.code || "unknown") }
+        "Penerimaan stok gagal disimpan oleh server. Detail teknis tersedia pada pesan diagnostik.",
+        { phase, sourceCode, sourceMessage }
       );
     }
 };
