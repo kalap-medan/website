@@ -1652,6 +1652,10 @@ let requestPageMenuDetailsCache = new Map();
 let requestPageMenuDetailsLoadToken = 0;
 let requestPageMenusPartial = false;
 let requestMenuCatalogFullPromise = null;
+let manualStockMenuCatalogRows = [];
+let manualStockMenuCatalogReady = false;
+let manualStockMenuCatalogBranchKey = "";
+let manualStockMenuCatalogListenerBranchKey = "";
 let closingSummariesDateKey = "";
 let dailyClosingHistoryUnsubscriber = null;
 let menusLoaded = false;
@@ -1874,47 +1878,25 @@ async function rolloverPartnerStocksForDate(dateKey = jakartaDateKey(new Date())
 // Catatannya tetap tersimpan dan dapat dilihat saat tanggal historis dipilih.
 async function expireStaleStockRequestsForDate(dateKey = jakartaDateKey(new Date()), candidates = null) {
   if (!db || !profile || !["superadmin", "spv"].includes(profile.role)) return 0;
-  if (stockRequestExpiryDayKey === dateKey) return 0;
+  const expiryScopeKey = `${effectiveBranchId() || "all"}::${dateKey}`;
+  if (stockRequestExpiryDayKey === expiryScopeKey) return 0;
   if (stockRequestExpiryPromise) return stockRequestExpiryPromise;
   stockRequestExpiryPromise = (async () => {
-    let activeRows = Array.isArray(candidates) ? candidates : null;
-    if (!activeRows && pendingStockRequestsLoaded) activeRows = store.pendingStockRequests;
-    if (!activeRows) {
-      // Fallback is restricted to open requests; do not scan the full history.
-      const activeSnap = await getDocsFromServer(branchQuery(
-        "stockRequests", where("status", "in", ["pending", "revised"]), limit(2000)
-      ));
-      activeRows = activeSnap.docs.map(item => ({ id: item.id, ...item.data() }));
+    const result = await callApi("expireStaleStockRequests", { businessDate: dateKey });
+    const expiredIds = new Set((Array.isArray(result?.expiredIds) ? result.expiredIds : []).map(String));
+    if (expiredIds.size) {
+      const markExpired = row => expiredIds.has(String(row.id))
+        ? { ...row, status: "expired", expiredForBusinessDate: dateKey }
+        : row;
+      store.stockRequests = store.stockRequests.map(markExpired);
+      store.pendingStockRequests = store.pendingStockRequests
+        .filter(row => !expiredIds.has(String(row.id)))
+        .map(markExpired);
     }
-    const stale = activeRows.filter(row => {
-      return ["pending", "revised"].includes(String(row.status || "pending").toLowerCase())
-        && String(row.businessDate || dayKeyFromTimestamp(row.createdAt)) < dateKey;
-    });
-    let expired = 0;
-    for (const item of stale) {
-      await runTransaction(db, async tx => {
-        const requestRef = doc(db, "stockRequests", item.id);
-        const current = await tx.get(requestRef);
-        if (!current.exists()) return;
-        const row = current.data();
-        if (!["pending", "revised"].includes(String(row.status || "pending").toLowerCase())
-          || String(row.businessDate || dayKeyFromTimestamp(row.createdAt)) >= dateKey) return;
-        const menuId = String(row.menuId || "");
-        const lockRef = menuId ? doc(db, "stockRequestLocks", menuId) : null;
-        const lockSnap = lockRef ? await tx.get(lockRef) : null;
-        const now = serverTimestamp();
-        tx.update(requestRef, {
-          status: "expired", expiredAt: now, expiredBy: profile.uid,
-          expiredByName: profile.displayName || profile.email || "Admin", expiredForBusinessDate: dateKey
-        });
-        if (lockSnap?.exists() && lockSnap.data().requestId === item.id) tx.delete(lockRef);
-        expired += 1;
-      });
-    }
-    stockRequestExpiryDayKey = dateKey;
+    stockRequestExpiryDayKey = expiryScopeKey;
     updateRequestNavBadge();
     renderIfPage("requests", "dashboard");
-    return expired;
+    return Number(result?.expiredCount || expiredIds.size || 0);
   })().finally(() => { stockRequestExpiryPromise = null; });
   return stockRequestExpiryPromise;
 }
@@ -2551,796 +2533,81 @@ function menuQrPayload(menu) {
   return /^\d{12}$/.test(stored) ? stored : compactLegacyMenuBarcode(menu);
 }
 
-// Semua operasi tulis dilakukan langsung ke Cloud Firestore.
-// Firestore Security Rules tetap menjadi pemeriksaan akses utama di server.
+// Operasi penerimaan dan pemeliharaan pengajuan stok diproses melalui Cloud Function.
+// Ini mencegah SPV perlu menulis langsung ke stockRequests/stockRequestLocks dari browser.
+async function callReceiveStockHttp(payload = {}, phaseLabel = "menghubungi server stok") {
+  if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
+  const requestPayload = {
+    ...payload,
+    branchId: effectiveBranchId() || payload.branchId || null
+  };
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  let response;
+  try {
+    const idToken = await currentUser.getIdToken();
+    response = await fetch(RECEIVE_STOCK_HTTP_URL, {
+      method: "POST",
+      mode: "cors",
+      credentials: "omit",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ data: requestPayload }),
+      signal: controller.signal
+    });
+  } catch (fetchError) {
+    const detail = fetchError?.name === "AbortError"
+      ? "Permintaan ke server stok melewati batas 90 detik."
+      : `Browser tidak menerima respons dari server stok (${fetchError?.message || "Failed to fetch"}). Periksa endpoint Cloud Functions, CORS, dan koneksi perangkat.`;
+    const error = new Error(detail);
+    error.code = "functions/unavailable";
+    error.kalapStockPhase = phaseLabel;
+    error.cause = fetchError;
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  const responseText = await response.text();
+  let responseBody = null;
+  try { responseBody = responseText ? JSON.parse(responseText) : null; } catch (_) {}
+  if (!response.ok) {
+    const serverError = responseBody?.error || {};
+    const baseMessage = serverError.message
+      || (response.status === 404
+        ? "Endpoint receiveStockHttp belum ditemukan. Deploy Cloud Function receiveStockHttp terlebih dahulu."
+        : `Server stok mengembalikan HTTP ${response.status}.`);
+    const diagnosticMessage = String(serverError.details?.sourceMessage || "").trim();
+    const error = new Error(diagnosticMessage
+      ? `${baseMessage} Detail teknis server: ${diagnosticMessage.slice(0, 220)}`
+      : baseMessage);
+    error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
+    error.details = serverError.details || {};
+    error.kalapStockPhase = error.details?.phase || phaseLabel;
+    throw error;
+  }
+  if (!responseBody || !responseBody.data || typeof responseBody.data !== "object") {
+    const error = new Error("Server merespons, tetapi format hasil operasi stok tidak sesuai.");
+    error.code = "functions/internal";
+    error.kalapStockPhase = "membaca respons server stok";
+    throw error;
+  }
+  return responseBody.data;
+}
+
 async function callApi(name, payload = {}) {
   const actorUid = currentUser?.uid;
   const actorName = profile?.displayName || profile?.email || "Pengguna";
 
-  if (name === "createManagedUser") {
-    requireRole("superadmin");
-    const displayName = String(payload.displayName || "").trim();
-    const email = String(payload.email || "").trim().toLowerCase();
-    const password = String(payload.password || "");
-    const role = String(payload.role || "");
-    if (!displayName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Nama dan email harus diisi dengan benar.");
-    if (password.length < 8) throw new Error("Kata sandi minimal 8 karakter.");
-    if (!["spv", "cashier", "partner"].includes(role)) throw new Error("Role akun tidak valid.");
-    let branchId = null;
-    let branchName = null;
-    if (["spv", "cashier"].includes(role)) {
-      branchId = String(payload.branchId || "").trim();
-      if (!branchId) throw new Error("Pilih cabang untuk akun SPV/Kasir.");
-      const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
-      if (!branchSnap.exists() || branchSnap.data().active === false) throw new Error("Cabang tidak ditemukan atau sudah tidak aktif.");
-      branchName = String(branchSnap.data().name || "").trim();
-      if (!branchName) throw new Error("Nama cabang tidak valid.");
-    }
-
-    // Akun Mitra otomatis mendapatkan record mitra dengan nama yang sama.
-    // Admin tidak perlu memilih "mitra terkait" secara manual lagi.
-    const existingPartner = role === "partner"
-      ? store.partners.find(item => item.active !== false && String(item.name || "").trim().toLowerCase() === displayName.toLowerCase() && !item.linkedUserUid)
-      : null;
-    const partnerRef = role === "partner" ? (existingPartner ? doc(db, "partners", existingPartner.id) : doc(collection(db, "partners"))) : null;
-    const partnerId = partnerRef?.id || null;
-    const partnerName = partnerRef ? (existingPartner?.name || displayName) : null;
-    const secondaryApp = initializeApp(firebaseConfig, `kalap-user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-    const secondaryAuth = getAuth(secondaryApp);
-    let createdUser = null;
-    let partnerCreated = false;
-    let userProfileCreated = false;
-    let partnerLinked = false;
-    const bankFields = { bankName:String(payload.bankName||"").trim(), accountNumber:String(payload.accountNumber||"").trim(), accountHolder:String(payload.accountHolder||"").trim() };
-    try {
-      const credential = await createUserWithEmailAndPassword(secondaryAuth, email, password);
-      createdUser = credential.user;
-
-      // Pastikan dokumen mitra sudah ada sebelum membuat profil akun. Namun jangan
-      // menautkan UID sampai dokumen users selesai dibuat agar rekonsiliasi realtime
-      // tidak mengira akun baru sebagai relasi yatim di antara dua penulisan.
-      if (partnerRef && !existingPartner) {
-        await setDoc(partnerRef, { name: partnerName, ...bankFields, active: true,
-          createdAt: serverTimestamp(), createdBy: actorUid });
-        partnerCreated = true;
-      }
-
-      await setDoc(doc(db, "users", createdUser.uid), {
-        uid: createdUser.uid, displayName, email, role, partnerId, partnerName,
-        ...(branchId ? { branchId, branchName } : {}),
-        active: true, createdAt: serverTimestamp(), createdBy: actorUid
-      });
-      userProfileCreated = true;
-
-      if (partnerRef) {
-        await updateDoc(partnerRef, { ...bankFields, linkedUserUid: createdUser.uid, updatedAt: serverTimestamp() });
-        partnerLinked = true;
-      }
-      return { uid: createdUser.uid, email, displayName, role, partnerName, branchId, branchName };
-    } catch (error) {
-      if (userProfileCreated && createdUser) {
-        try { await deleteDoc(doc(db, "users", createdUser.uid)); } catch (_) { /* Profil yatim dapat direkonsiliasi pada snapshot berikutnya. */ }
-      }
-      if (partnerCreated && partnerRef) {
-        try { await deleteDoc(partnerRef); } catch (_) { /* Catatan mitra dapat dibersihkan manual. */ }
-      } else if (partnerLinked && existingPartner) {
-        try { await updateDoc(partnerRef, { linkedUserUid: null, updatedAt: serverTimestamp() }); } catch (_) {}
-      }
-      if (createdUser) {
-        try { await deleteUser(createdUser); } catch (_) { /* Identitas Authentication mungkin perlu dibersihkan oleh Admin SDK. */ }
-      }
-      throw error;
-    } finally {
-      try { await signOut(secondaryAuth); } catch (_) {}
-      try { await deleteApp(secondaryApp); } catch (_) {}
-    }
-  }
-
-  if (name === "createPartner") {
-    requireRole("superadmin");
-    const data = { name: String(payload.name || "").trim(), bankName: String(payload.bankName||"").trim(), accountNumber: String(payload.accountNumber||"").trim(), accountHolder: String(payload.accountHolder||"").trim(), active: true,
-      createdAt: serverTimestamp(), createdBy: actorUid };
-    if (!data.name) throw new Error("Nama mitra wajib diisi.");
-    const ref = await addDoc(collection(db, "partners"), data);
-    return { partnerId: ref.id, name: data.name };
-  }
-
-  if (name === "createMenu") {
-    requireRole("superadmin");
-    if (selectedBranchId) throw new Error("Kembali ke halaman pusat untuk menambahkan menu baru.");
-    const branchId = String(payload.branchId || "").trim();
-    const targetBranch = branches.find(item => item.id === branchId && item.active !== false);
-    if (!branchId || !targetBranch) throw new Error("Pilih cabang aktif sebelum mendaftarkan menu.");
-    const partnerId = String(payload.partnerId || "");
-    const partnerSnap = await getDoc(doc(db, "partners", partnerId));
-    if (!partnerSnap.exists() || partnerSnap.data().active === false) throw new Error("Mitra tidak ditemukan atau tidak aktif.");
-    const partner = partnerSnap.data();
-    const nameValue = String(payload.name || "").trim();
-    const price = Number(payload.price);
-    if (!nameValue || !Number.isSafeInteger(price) || price < 1) throw new Error("Nama menu dan harga jual harus valid.");
-    const menuRef = doc(collection(db, "menus"));
-    let barcodeValue = "";
-    // Numeric 12-digit IDs are saved as compact identifiers and reused by QR labels,
-    // giving a shorter symbol with wider white gaps on 203-DPI label media.
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      const candidate = String(Math.floor(100000000000 + Math.random() * 900000000000));
-      const usedInLoadedMenus = store.menus.some(menu =>
-        menuBarcode(menu) === candidate || String(menu.barcode || "").trim() === candidate
-      );
-      if (usedInLoadedMenus) continue;
-      const existingBarcode = await getDocs(branchQuery("menus", where("barcode", "==", candidate)));
-      if (existingBarcode.empty) { barcodeValue = candidate; break; }
-    }
-    if (!barcodeValue) throw new Error("Kode barcode unik gagal dibuat. Silakan simpan menu sekali lagi.");
-    const createdAt = serverTimestamp();
-    await setDoc(menuRef, {
-      branchId, name: nameValue, partnerId, partnerName: partner.name, category: "Lainnya",
-      price, stock: 0, stockBusinessDate: jakartaDateKey(new Date()), active: true, barcode: barcodeValue,
-      createdAt, createdBy: actorUid, updatedAt: createdAt
-    });
-    return { menuId: menuRef.id, name: nameValue, barcode: barcodeValue, stock: 0 };
-  }
-
-  if (name === "deleteMenu") {
-    requireRole("superadmin");
-    if (!actorUid) throw new Error("Sesi Superadmin tidak ditemukan. Silakan masuk kembali.");
-    const menuId = String(payload.menuId || "").trim();
-    if (!menuId) throw new Error("Menu tidak valid.");
-
-    const menuRef = doc(db, "menus", menuId);
-    const lockRef = doc(db, "stockRequestLocks", menuId);
-
-    // Pengajuan pending/revised yang benar-benar aktif tetap melindungi menu.
-    // Riwayat request yang sudah diterima/ditolak tidak boleh menghalangi penghapusan.
-    const requestsSnap = await getDocs(branchQuery("stockRequests", where("menuId", "==", menuId)));
-    const activeRequest = requestsSnap.docs.find(row => ["pending", "revised"].includes(String(row.data().status || "").toLowerCase()));
-    if (activeRequest) {
-      const statusText = String(activeRequest.data().status).toLowerCase() === "revised" ? "sudah direvisi dan masih menunggu keputusan" : "masih menunggu keputusan";
-      throw new Error(`Menu belum bisa dihapus karena pengajuan stok ${statusText}. Selesaikan atau tolak pengajuan tersebut terlebih dahulu.`);
-    }
-
-    // Arsipkan snapshot lengkap, lalu hapus dokumen menu operasional dari koleksi menus.
-    // Riwayat transaksi tetap utuh karena salinan katalog disimpan di menuArchives/{menuId}.
-    let deletedMenuName = "Menu";
-    await runTransaction(db, async transaction => {
-      const menuSnap = await transaction.get(menuRef);
-      if (!menuSnap.exists()) throw new Error("Menu sudah tidak tersedia.");
-      const archiveRef = doc(db, "menuArchives", menuId);
-      const archiveSnap = await transaction.get(archiveRef);
-      const menuData = menuSnap.data();
-      deletedMenuName = String(menuData.name || "Menu");
-
-      const lockSnap = await transaction.get(lockRef);
-      if (lockSnap.exists()) {
-        const requestId = String(lockSnap.data().requestId || "").trim();
-        if (requestId) {
-          const requestRef = doc(db, "stockRequests", requestId);
-          const requestSnap = await transaction.get(requestRef);
-          if (requestSnap.exists()) {
-            const requestStatus = String(requestSnap.data().status || "").toLowerCase();
-            if (["pending", "revised"].includes(requestStatus)) {
-              throw new Error("Menu masih memiliki pengajuan stok aktif. Selesaikan atau tolak pengajuan tersebut terlebih dahulu.");
-            }
-            if (!["received", "rejected", "voided"].includes(requestStatus)) {
-              throw new Error("Pengunci stok memiliki status yang belum dikenali. Periksa pengajuan stok menu ini terlebih dahulu.");
-            }
-          }
-        }
-        transaction.delete(lockRef);
-      }
-      if (!archiveSnap.exists()) setBranchTransaction(transaction, archiveRef, {
-        ...menuData, originalMenuId: menuId, deleted: true, active: false,
-        archivedAt: serverTimestamp(), archivedBy: actorUid,
-        archiveReason: "Menu dihapus dari katalog KALAP."
-      });
-      transaction.delete(menuRef);
-    });
-    return { menuId, name: deletedMenuName };
-  }
-
-  if (name === "updateMenu") {
-    requireRole("superadmin");
-    const menuId = String(payload.menuId || "");
-    const data = {
-      name: String(payload.name || "").trim(), category: String(payload.category || "Lainnya").trim() || "Lainnya",
-      price: Number(payload.price), active: Boolean(payload.active), updatedAt: serverTimestamp(), updatedBy: actorUid
-    };
-    if (!menuId || !data.name || !Number.isSafeInteger(data.price) || data.price < 1) throw new Error("Data menu tidak valid.");
-    await updateDoc(doc(db, "menus", menuId), data);
-    return { menuId, name: data.name };
-  }
-
-  if (name === "createSale") {
-    requireRole("superadmin", "spv", "cashier");
-    const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
-    if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
-    const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
-    if (paymentMethod === "kalap_operational" && !operationalNote) throw new Error("Catatan penggunaan operasional wajib diisi.");
-    if (!Array.isArray(payload.items) || payload.items.length < 1) throw new Error("Keranjang transaksi tidak valid.");
-    const quantities = new Map();
-    for (const item of payload.items) {
-      const menuId = String(item.menuId || "");
-      const qty = Number(item.qty);
-      if (!menuId || !Number.isInteger(qty) || qty < 1 || qty > 1000) throw new Error("Jumlah menu tidak valid.");
-      quantities.set(menuId, (quantities.get(menuId) || 0) + qty);
-    }
-    const menuIds = [...quantities.keys()];
-    const menuRefs = menuIds.map(id => doc(db, "menus", id));
-    const saleRef = doc(collection(db, "transactions"));
-    const cashflowRef = doc(collection(db, "cashflows"));
-    const movementRefs = menuIds.map(() => doc(collection(db, "stockMovements")));
-    const code = transactionCode();
-    const businessDate = jakartaDateKey(new Date());
-    const closingRef = doc(db, "dailyClosings", businessDate);
-    const result = await runTransaction(db, async tx => {
-      const closingSnap = await tx.get(closingRef);
-      if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(closingSnap.data().status)) {
-        throw new Error("Closing harian sedang diproses atau sudah selesai. Transaksi baru tidak dapat dibuat untuk tanggal ini.");
-      }
-      const snaps = await Promise.all(menuRefs.map(ref => tx.get(ref)));
-      const prepared = [];
-      let total = 0;
-      for (let i = 0; i < snaps.length; i += 1) {
-        const snap = snaps[i];
-        if (!snap.exists()) throw new Error("Salah satu menu tidak ditemukan.");
-        const menuId = menuIds[i];
-        const menu = snap.data();
-        const qty = quantities.get(menuId);
-        if (menu.active === false) throw new Error(`Menu ${menu.name} sedang nonaktif.`);
-        const stockBefore = menuStockForDate(menu, businessDate, false);
-        if (stockBefore < qty) throw new Error(`Stok ${menu.name} tidak cukup. Tersedia ${stockBefore}.`);
-        const price = Number(menu.price || 0);
-        const subtotal = price * qty;
-        if (!Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(subtotal)) throw new Error(`Harga menu ${menu.name} tidak valid.`);
-        total += subtotal;
-        prepared.push({ menuId, ref: menuRefs[i], movementRef: movementRefs[i], name: menu.name,
-          partnerId: menu.partnerId || null, partnerName: menu.partnerName || "—",
-          isPartnerStockMenu: isPartnerStockMenu(menu), price, qty,
-          subtotal, stockBefore, stockAfter: stockBefore - qty });
-      }
-      if (!Number.isSafeInteger(total) || total < 1) throw new Error("Total transaksi tidak valid.");
-      const amountReceived = paymentMethod === "cash" ? Number(payload.amountReceived) : null;
-      if (paymentMethod === "cash" && (!Number.isSafeInteger(amountReceived) || amountReceived < total)) throw new Error("Nominal uang tunai yang diterima harus sama dengan atau lebih besar dari total belanja.");
-      const changeAmount = paymentMethod === "cash" ? amountReceived - total : 0;
-      const createdAt = serverTimestamp();
-      const storedItems = prepared.map(item => ({
-        menuId: item.menuId, name: item.name, partnerId: item.partnerId, partnerName: item.partnerName,
-        price: item.price, qty: item.qty, subtotal: item.subtotal,
-        stockBefore: item.stockBefore, stockAfter: item.stockAfter, movementId: item.movementRef.id
-      }));
-      const isKalapOperational = paymentMethod === "kalap_operational";
-      const groups = new Map();
-      for (const item of prepared) {
-        if (!item.partnerId) continue;
-        if (!groups.has(item.partnerId)) groups.set(item.partnerId, { total: 0, qty: 0, items: [], partnerName: item.partnerName, ref: doc(collection(db, "partnerSales")) });
-        const group = groups.get(item.partnerId);
-        group.total += item.subtotal; group.qty += item.qty;
-        group.items.push({ menuId: item.menuId, name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal });
-      }
-      const estimatedWrites = 2 + (prepared.length * 2) + groups.size;
-      if (estimatedWrites > 500) throw new Error("Jumlah jenis menu melebihi kapasitas satu transaksi aman di Firestore. Kurangi jumlah jenis menu agar transaksi dapat diproses tanpa terpotong.");
-      const partnerSaleIds = [...groups.values()].map(group => group.ref.id);
-      setBranchTransaction(tx, saleRef, { transactionCode: code, items: storedItems,
-        movementIds: movementRefs.map(ref => ref.id), cashflowId: cashflowRef.id, partnerSaleIds,
-        total, paymentMethod, payerType: isKalapOperational ? "kalap" : "customer",
-        isOperationalSale: isKalapOperational, operationalNote: isKalapOperational ? operationalNote : null, businessDate,
-        amountReceived, changeAmount,
-        cashierUid: actorUid, cashierName: actorName, createdAt, status: "completed" });
-      for (const item of prepared) {
-        tx.update(item.ref, { stock: item.stockAfter, ...(item.isPartnerStockMenu ? { stockBusinessDate: businessDate } : {}), updatedAt: createdAt, lastMovementId: item.movementRef.id });
-        setBranchTransaction(tx, item.movementRef, { type: "sale", qty: item.qty, businessDate, menuId: item.menuId, menuName: item.name,
-          partnerId: item.partnerId, partnerName: item.partnerName, stockBefore: item.stockBefore,
-          stockAfter: item.stockAfter, transactionId: saleRef.id, transactionCode: code,
-          actorUid, actorName, createdAt });
-      }
-      for (const [partnerId, group] of groups.entries()) {
-        const grossTotal = group.total;
-        const kalapShare = Math.round(grossTotal * PARTNER_KALAP_SHARE_RATE);
-        const netTotal = grossTotal - kalapShare;
-        setBranchTransaction(tx, group.ref, { partnerId, partnerName: group.partnerName, transactionId: saleRef.id,
-          transactionCode: code, total: grossTotal, grossTotal, kalapShare, netTotal,
-          commissionRate: PARTNER_KALAP_SHARE_RATE, qty: group.qty, items: group.items,
-          paymentMethod, businessDate, createdAt, status: "recorded" });
-      }
-      setBranchTransaction(tx, cashflowRef, {
-        type: isKalapOperational ? "expense" : "income",
-        amount: total,
-        category: isKalapOperational ? "Operasional" : "Penjualan",
-        note: isKalapOperational ? `Operasional: ${operationalNote} · Penjualan ${code}` : `Penjualan ${code}`,
-        source: isKalapOperational ? "operational_sale" : "sale",
-        transactionId: saleRef.id, transactionCode: code, status: "posted",
-        createdAt, createdBy: actorUid, createdByName: actorName
-      });
-      return { transactionId: saleRef.id, transactionCode: code, total, paymentMethod,
-        payerType: isKalapOperational ? "kalap" : "customer", operationalNote: isKalapOperational ? operationalNote : null, amountReceived, changeAmount,
-        cashierName: actorName, createdAt: new Date(),
-        items: prepared.map(item => ({ name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal })) };
-    });
-    return result;
-  }
-
-  if (name === "cancelSale") {
-    requireRole("superadmin", "spv", "cashier");
-    const transactionId = String(payload.transactionId || "");
-    if (!transactionId) throw new Error("Transaksi tidak valid.");
-    const saleRef = doc(db, "transactions", transactionId);
-    const firstSaleSnap = await getDoc(saleRef);
-    if (!firstSaleSnap.exists()) throw new Error("Transaksi tidak ditemukan.");
-    const firstSale = firstSaleSnap.data();
-    if (firstSale.status !== "completed") throw new Error("Transaksi ini sudah dibatalkan atau tidak dapat dibatalkan.");
-    if (profile.role === "cashier" && firstSale.cashierUid !== actorUid) throw new Error("Kasir hanya dapat membatalkan transaksi miliknya sendiri.");
-
-    const hasCashflowLink = typeof firstSale.cashflowId === "string" && firstSale.cashflowId.length > 0;
-    const hasPartnerSaleLinks = Array.isArray(firstSale.partnerSaleIds);
-    if ((!hasCashflowLink || !hasPartnerSaleLinks) && !["superadmin", "spv"].includes(profile.role)) {
-      throw new Error("Transaksi versi lama perlu dibatalkan oleh Admin/SPV agar stok, arus kas, dan penjualan mitra tetap konsisten.");
-    }
-
-    const menuItems = Array.isArray(firstSale.items) ? firstSale.items : [];
-    if (!menuItems.length) throw new Error("Rincian item transaksi tidak valid.");
-    const businessDate = String(firstSale.businessDate || dayKeyFromTimestamp(firstSale.createdAt) || "");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) throw new Error("Tanggal transaksi tidak valid. Hubungi Admin untuk pemeriksaan manual.");
-
-    const menuRefs = menuItems.map(item => doc(db, "menus", String(item.menuId || "")));
-    const archiveRefs = menuItems.map(item => doc(db, "menuArchives", String(item.menuId || "")));
-    const movementRefs = menuItems.map(() => doc(collection(db, "stockMovements")));
-    const cashflowRefs = hasCashflowLink ? [doc(db, "cashflows", firstSale.cashflowId)] : [];
-    const partnerSaleRefs = hasPartnerSaleLinks
-      ? firstSale.partnerSaleIds.map(id => doc(db, "partnerSales", String(id)))
-      : [];
-
-    // Transaksi lama sebelum v1.8 belum menyimpan referensi langsung. Cari tautannya
-    // dengan ID transaksi; fallback ini hanya dijalankan oleh Admin/SPV.
-    if (!cashflowRefs.length && ["superadmin", "spv"].includes(profile.role)) {
-      const legacyCashflows = await getDocs(branchQuery("cashflows", where("transactionId", "==", transactionId)));
-      cashflowRefs.push(...legacyCashflows.docs.map(row => doc(db, "cashflows", row.id)));
-    }
-    if (!hasPartnerSaleLinks && ["superadmin", "spv"].includes(profile.role)) {
-      const legacyPartnerSales = await getDocs(branchQuery("partnerSales", where("transactionId", "==", transactionId)));
-      partnerSaleRefs.push(...legacyPartnerSales.docs.map(row => doc(db, "partnerSales", row.id)));
-    }
-    const estimatedCancelWrites = 1 + (menuItems.length * 2) + cashflowRefs.length + partnerSaleRefs.length;
-    if (estimatedCancelWrites > 500) throw new Error("Rincian transaksi melebihi kapasitas aman pembatalan Firestore. Hubungi Admin untuk penanganan transaksi ini.");
-
-    const closingRef = doc(db, "dailyClosings", businessDate);
-    const stockBusinessDate = jakartaDateKey(new Date());
-    const stockClosingRef = doc(db, "dailyClosings", stockBusinessDate);
-    return await runTransaction(db, async tx => {
-      const saleSnap = await tx.get(saleRef);
-      const closingSnap = await tx.get(closingRef);
-      const stockClosingSnap = stockBusinessDate === businessDate ? closingSnap : await tx.get(stockClosingRef);
-      if (!saleSnap.exists() || saleSnap.data().status !== "completed") throw new Error("Transaksi sudah diproses oleh pengguna lain. Stok tidak ditambahkan dua kali.");
-      const sale = saleSnap.data();
-      if (profile.role === "cashier" && sale.cashierUid !== actorUid) throw new Error("Kasir hanya dapat membatalkan transaksi miliknya sendiri.");
-      if ((closingSnap.exists() && ["closing", "closed", "reopening"].includes(closingSnap.data().status))
-        || (stockClosingSnap.exists() && ["closing", "closed", "reopening"].includes(stockClosingSnap.data().status))) {
-        throw new Error("Tanggal transaksi atau hari berjalan sudah masuk proses/selesai closing. Transaksi tidak dapat dibatalkan.");
-      }
-
-      const refsToRead = [...menuRefs, ...archiveRefs, ...cashflowRefs, ...partnerSaleRefs];
-      const reads = await Promise.all(refsToRead.map(ref => tx.get(ref)));
-      let cursor = 0;
-      const liveMenuSnaps = reads.slice(cursor, cursor += menuRefs.length);
-      const archiveMenuSnaps = reads.slice(cursor, cursor += archiveRefs.length);
-      const menuSnaps = liveMenuSnaps.map((snap, index) => snap.exists() ? snap : archiveMenuSnaps[index]);
-      const menuWriteRefs = liveMenuSnaps.map((snap, index) => snap.exists() ? menuRefs[index] : archiveRefs[index]);
-      const cashflowSnaps = reads.slice(cursor, cursor += cashflowRefs.length);
-      const partnerSnaps = reads.slice(cursor, cursor + partnerSaleRefs.length);
-      const createdAt = serverTimestamp();
-      const cancelMovementIds = [];
-
-      for (let i = 0; i < menuItems.length; i += 1) {
-        const menuItem = menuItems[i], menuSnap = menuSnaps[i];
-        if (!menuSnap.exists()) throw new Error(`Menu ${menuItem.name || "transaksi"} tidak ditemukan. Hubungi Admin untuk pemeriksaan manual.`);
-        const menu = menuSnap.data();
-        const isLiveMenu = liveMenuSnaps[i].exists();
-        const qty = Number(menuItem.qty);
-        if (!Number.isInteger(qty) || qty < 1) throw new Error("Jumlah item pada transaksi tidak valid.");
-        const stockBefore = isLiveMenu && isPartnerStockMenu(menu)
-          ? menuStockForDate(menu, stockBusinessDate, false) : Number(menu.stock || 0);
-        const stockAfter = stockBefore + qty;
-        if (!Number.isSafeInteger(stockAfter)) throw new Error(`Stok ${menu.name} melebihi batas angka yang aman.`);
-        const movementRef = movementRefs[i];
-        cancelMovementIds.push(movementRef.id);
-        tx.update(menuWriteRefs[i], { stock: stockAfter, ...(isLiveMenu && isPartnerStockMenu(menu) ? { stockBusinessDate } : {}), updatedAt: createdAt, lastMovementId: movementRef.id });
-        setBranchTransaction(tx, movementRef, {
-          type: "sale_cancel", qty, businessDate: stockBusinessDate, menuId: menuItem.menuId, menuName: menu.name || menuItem.name || "Menu",
-          partnerId: menu.partnerId || menuItem.partnerId || null, partnerName: menu.partnerName || menuItem.partnerName || "—",
-          stockBefore, stockAfter, transactionId, transactionCode: sale.transactionCode || transactionId,
-          actorUid, actorName, note: "Pengembalian stok akibat pembatalan transaksi", createdAt
-        });
-      }
-
-      tx.update(saleRef, {
-        status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid,
-        cancelledByName: actorName, cancelBusinessDate: businessDate,
-        cancelReason: String(payload.reason || "Dibatalkan melalui riwayat transaksi."),
-        cancelMovementIds
-      });
-      cashflowRefs.forEach((ref, index) => {
-        if (cashflowSnaps[index]?.exists()) tx.update(ref, {
-          status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid, cancelledByName: actorName
-        });
-      });
-      partnerSaleRefs.forEach((ref, index) => {
-        if (partnerSnaps[index]?.exists()) tx.update(ref, {
-          status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid, cancelledByName: actorName
-        });
-      });
-      return { transactionId, transactionCode: sale.transactionCode || transactionId, restoredItems: menuItems.length };
-    });
-  }
-
   if (name === "receiveStock") {
-    if (payload.requestId) {
-      if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
-      const requestPayload = {
-        ...payload,
-        branchId: effectiveBranchId() || payload.branchId || null
-      };
-      const phaseLabel = "menghubungi server penerimaan stok";
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 60000);
-      let response;
-
-      try {
-        const idToken = await currentUser.getIdToken();
-        response = await fetch(RECEIVE_STOCK_HTTP_URL, {
-          method: "POST",
-          mode: "cors",
-          credentials: "omit",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${idToken}`
-          },
-          body: JSON.stringify({ data: requestPayload }),
-          signal: controller.signal
-        });
-      } catch (fetchError) {
-        const detail = fetchError?.name === "AbortError"
-          ? "Permintaan ke server penerimaan stok melewati batas 60 detik."
-          : `Browser tidak menerima respons dari server penerimaan stok (${fetchError?.message || "Failed to fetch"}). Periksa endpoint Cloud Functions, CORS, dan koneksi perangkat.`;
-        const error = new Error(detail);
-        error.code = "functions/unavailable";
-        error.kalapStockPhase = phaseLabel;
-        error.cause = fetchError;
-        throw error;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-
-      const responseText = await response.text();
-      let responseBody = null;
-      try { responseBody = responseText ? JSON.parse(responseText) : null; } catch (_) {}
-
-      if (!response.ok) {
-        const serverError = responseBody?.error || {};
-        const baseMessage = serverError.message
-          || (response.status === 404
-            ? "Endpoint receiveStockHttp belum ditemukan. Deploy Cloud Function receiveStockHttp terlebih dahulu."
-            : `Server penerimaan stok mengembalikan HTTP ${response.status}.`);
-        const diagnosticMessage = String(serverError.details?.sourceMessage || "").trim();
-        const error = new Error(diagnosticMessage
-          ? `${baseMessage} Detail teknis server: ${diagnosticMessage.slice(0, 220)}`
-          : baseMessage);
-        error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
-        error.details = serverError.details || {};
-        error.kalapStockPhase = error.details?.phase || "memvalidasi dan menyimpan penerimaan di server";
-        throw error;
-      }
-
-      if (!responseBody || !responseBody.data || typeof responseBody.data !== "object") {
-        const error = new Error("Server merespons, tetapi format hasil penerimaan stok tidak sesuai.");
-        error.code = "functions/internal";
-        error.kalapStockPhase = "membaca respons server penerimaan stok";
-        throw error;
-      }
-      return responseBody.data;
-    }
-    let stockPhase = "memvalidasi tanggal dan akun";
-    try {
-    stockPhase = "memverifikasi profil Superadmin/SPV di server";
-    const liveStaffProfile = await verifyLiveStaffProfile(actorUid, ["superadmin", "spv"]);
-    requireRole("superadmin", "spv");
-    const isSuperadminActor = liveStaffProfile.role === "superadmin";
-    const requestId = payload.requestId ? String(payload.requestId) : null;
-    const assignedBranchId = String(liveStaffProfile.branchId || "").trim();
-    // SPV selalu menggunakan cabang yang tersimpan pada profil server, bukan
-    // branchId dari UI/payload. Superadmin tetap dapat memilih workspace cabang.
-    const requestedBranchId = isSuperadminActor
-      ? String(payload.branchId || effectiveBranchId() || "").trim()
-      : assignedBranchId;
-    if (!requestedBranchId) throw new Error("Pilih cabang sebelum menerima atau memasukkan stok.");
-    if (!isSuperadminActor && payload.branchId
-      && String(payload.branchId).trim() !== assignedBranchId) {
-      throw new Error("Akun SPV hanya dapat menerima stok pada cabang yang ditugaskan.");
-    }
-    const todayKey = jakartaDateKey(new Date());
-    // Penerimaan pengajuan oleh Admin maupun SPV dicatat pada hari berjalan.
-    // Pengajuan yang sudah kedaluwarsa tetap dapat diproses oleh SPV cabang
-    // terkait tanpa mengubah kembali tanggal operasional yang telah ditutup.
-    const businessDate = requestId
-      ? todayKey : String(payload.businessDate || todayKey).trim();
-    const selectedDate = dateFromKey(businessDate);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)
-      || Number.isNaN(selectedDate.getTime()) || jakartaDateKey(selectedDate) !== businessDate) {
-      throw new Error("Tanggal input stok tidak valid.");
-    }
-    if (businessDate < todayKey) throw new Error("Input stok tidak dapat dilakukan untuk tanggal yang sudah lewat.");
-    const isFutureSchedule = businessDate > todayKey;
-    const closingRef = firestoreDoc(db, "dailyClosings", branchClosingId(businessDate, requestedBranchId));
-    const menuId = String(payload.menuId || "");
-    const requestedQty = Number(payload.qty);
-    if (!menuId || !Number.isInteger(requestedQty) || requestedQty < 1 || requestedQty > 100000) throw new Error("Jumlah stok tidak valid.");
-    // Input manual tetap menjalankan sinkronisasi harian seperti sebelumnya.
-    // Persetujuan Mitra tidak menjalankan rollover seluruh katalog. Jika saldo
-    // menu belum sesuai tanggal berjalan, ledger satu menu/cabang diambil dari
-    // server sebelum transaksi; dokumen menu tetap divalidasi di dalam transaksi.
-    if (!isFutureSchedule && !requestId) {
-      stockPhase = "menyelaraskan saldo stok mitra hari berjalan dari catatan pergerakan";
-      await rolloverPartnerStocksForDate(businessDate);
-      stockPhase = "memeriksa pengajuan stok yang kedaluwarsa";
-      await expireStaleStockRequestsForDate(businessDate);
-    }
-    if (isFutureSchedule && requestId) throw new Error("Pengajuan Mitra hanya dapat disetujui pada tanggal pengajuan. Untuk tanggal mendatang, gunakan input manual.");
-    // Persetujuan tidak bergantung pada listener realtime. Query ledger dilakukan
-    // dengan getDocsFromServer sebelum transaksi; transaksi kemudian membaca ulang
-    // dokumen menu sebagai pemeriksaan konflik sebelum saldo dan status ditulis.
-    const menuRef = doc(db, "menus", menuId);
-    const lockRef = doc(db, "stockRequestLocks", menuId);
-    const movementRef = doc(collection(db, "stockMovements"));
-
-    // Firestore Web SDK Transaction.get() hanya menerima DocumentReference,
-    // bukan Query. Ambil query ledger/jadwal dari server sebelum transaksi.
-    // Dokumen menu tetap dibaca di dalam transaksi sebagai titik konflik:
-    // seluruh operasi stok juga memperbarui dokumen menu, sehingga perubahan
-    // bersamaan membuat transaksi diulang dan saldo terbaru dipakai.
-    let preparedLedgerRows = null;
-    let preparedScheduledRows = null;
-
-    if (isFutureSchedule) {
-      stockPhase = "membaca jadwal stok cabang terpilih dari server";
-      const scheduledMovementsQuery = branchQueryForBranch(
-        "stockMovements", requestedBranchId,
-        where("businessDate", "==", businessDate),
-        limit(10000)
-      );
-      const scheduledMovementsSnap = await getDocsFromServer(scheduledMovementsQuery);
-      if (scheduledMovementsSnap.size >= 10000) {
-        throw new Error("Catatan jadwal stok untuk cabang ini melebihi batas pemeriksaan aman. Input dibatalkan agar saldo tidak salah hitung.");
-      }
-      preparedScheduledRows = scheduledMovementsSnap.docs.map(item => ({ id: item.id, ...item.data() }));
-    } else if (requestId) {
-      stockPhase = "memeriksa tanggal saldo menu dari server";
-      const preflightMenuSnap = await getDocFromServer(menuRef);
-      if (!preflightMenuSnap.exists()) throw new Error("Menu tidak ditemukan.");
-      const preflightMenu = preflightMenuSnap.data();
-
-      if (isPartnerStockMenu(preflightMenu)
-        && String(preflightMenu.stockBusinessDate || "") !== businessDate) {
-        stockPhase = "membaca ledger menu dan cabang terpilih dari server sebelum transaksi";
-        // Ambil ledger untuk cabang, menu, dan tanggal terkait saja. Query pertama
-        // mencakup dokumen baru serta jadwal stok; query kedua mempertahankan
-        // kompatibilitas catatan lama yang belum memiliki field businessDate.
-        // Kedua jalur memakai composite index yang sudah ada di firestore.indexes.json.
-        const ledgerStart = dateFromKey(businessDate);
-        const ledgerEnd = new Date(ledgerStart.getTime() + 86400000);
-        const movementLedgerQueries = [
-          branchQueryForBranch(
-            "stockMovements", requestedBranchId,
-            where("menuId", "==", menuId),
-            where("businessDate", "==", businessDate),
-            limit(10000)
-          ),
-          branchQueryForBranch(
-            "stockMovements", requestedBranchId,
-            where("menuId", "==", menuId),
-            where("createdAt", ">=", ledgerStart),
-            where("createdAt", "<", ledgerEnd),
-            orderBy("createdAt", "desc"),
-            limit(10000)
-          )
-        ];
-        const movementLedgerSnaps = await Promise.all(movementLedgerQueries.map(query => getDocsFromServer(query)));
-        const movementLedgerDocs = new Map();
-        movementLedgerSnaps.forEach(snapshot => snapshot.docs.forEach(item => movementLedgerDocs.set(item.id, item)));
-        if (movementLedgerDocs.size >= 10000) {
-          throw new Error("Catatan ledger untuk menu ini melebihi 9.999 pergerakan. Penerimaan dibatalkan agar saldo tidak salah hitung.");
-        }
-        preparedLedgerRows = [...movementLedgerDocs.values()]
-          .map(item => ({ id: item.id, ...item.data() }))
-          .filter(row => movementBelongsToBusinessDate(row, businessDate));
-      }
-    }
-
-    if (!requestId) {
-      stockPhase = "memeriksa pengajuan lain untuk menu yang dipilih";
-      // Pengajuan yang menunggu pada tanggal target tetap mencegah stok ganda.
-      const legacyRequests = await getDocs(branchQuery("stockRequests", where("menuId", "==", menuId)));
-      const legacyPending = legacyRequests.docs.find(snapshot => ["pending", "revised"].includes(snapshot.data().status)
-        && String(snapshot.data().businessDate || dayKeyFromTimestamp(snapshot.data().createdAt)) === businessDate);
-      if (legacyPending) throw new Error(`Menu ini masih memiliki pengajuan ${Number(legacyPending.data().qty || 0)} unit yang menunggu persetujuan. Setujui atau tolak pengajuan tersebut, bukan input manual.`);
-    }
-    stockPhase = isFutureSchedule
-      ? "menyimpan jadwal stok mendatang"
-      : "menyimpan saldo menu dan catatan stok masuk";
-    let shouldReleaseAcceptedRequestLock = false;
-    const transactionResult = await runTransaction(db, async tx => {
-      // Semua tx.get di blok ini harus berupa DocumentReference.
-      const [closingSnap, menuSnap, lockSnap] = await Promise.all([
-        tx.get(closingRef), tx.get(menuRef), tx.get(lockRef)
-      ]);
-      if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(String(closingSnap.data().status || ""))
-        && !isSuperadminActor) {
-        throw new Error("Closing harian sudah dilakukan. Input stok baru tersedia setelah tanggal closing dibuka.");
-      }
-      if (!menuSnap.exists()) throw new Error("Menu tidak ditemukan.");
-      const menu = menuSnap.data();
-      if (menu.active === false && !isSuperadminActor) throw new Error("Menu ini sudah nonaktif dan tidak dapat menerima stok.");
-      if (isFutureSchedule && !isPartnerStockMenu(menu)) {
-        throw new Error("Penjadwalan stok mendatang hanya tersedia untuk menu mitra agar saldo otomatis aktif pada tanggal yang dipilih.");
-      }
-      let qty = requestedQty;
-      let stockDelta = requestedQty;
-      let movementQty = requestedQty;
-      let movementType = "in";
-      let adjustmentType = null;
-      let requestData = null;
-      let adjustmentBaseRef = null;
-      if (requestId) {
-        const requestSnap = await tx.get(doc(db, "stockRequests", requestId));
-        if (!requestSnap.exists()) throw new Error("Pengajuan stok tidak ditemukan.");
-        requestData = requestSnap.data();
-        const requestBusinessDate = String(requestData.businessDate || dayKeyFromTimestamp(requestData.createdAt));
-        const requestBranchId = String(requestData.branchId || menu.branchId || DEFAULT_BRANCH_ID);
-        if (requestBranchId !== requestedBranchId || String(menu.branchId || DEFAULT_BRANCH_ID) !== requestedBranchId) {
-          throw new Error("Cabang pengajuan tidak cocok dengan cabang menu. Muat ulang data cabang sebelum menerima stok.");
-        }
-        const requestStillOpen = ["pending", "revised", "expired"].includes(requestData.status);
-        if (requestBusinessDate !== businessDate && !isSuperadminActor && requestData.status !== "expired") {
-          throw new Error("Pengajuan dari hari sebelumnya sudah kedaluwarsa. Mitra perlu membuat pengajuan baru.");
-        }
-        if (!requestStillOpen || requestData.menuId !== menuId
-          || (!isSuperadminActor && requestData.partnerId !== menu.partnerId)
-          || (!isSuperadminActor && lockSnap.exists() && lockSnap.data().requestId !== requestId)) {
-          throw new Error("Pengajuan stok sudah diproses atau datanya tidak cocok.");
-        }
-        qty = Number(requestData.qty);
-        if (!Number.isInteger(qty) || qty < 1 || qty > 100000) throw new Error("Jumlah pada pengajuan tidak valid.");
-        if (requestData.requestType === "adjustment") {
-          const baseRequestId = String(requestData.baseRequestId || "").trim();
-          if (!baseRequestId) throw new Error("Catatan stok sumber untuk koreksi ini tidak ditemukan.");
-          adjustmentBaseRef = doc(db, "stockRequests", baseRequestId);
-          const baseRequestSnap = await tx.get(adjustmentBaseRef);
-          if (!baseRequestSnap.exists() || baseRequestSnap.data().status !== "received"
-            || (!isSuperadminActor && baseRequestSnap.data().latestAdjustmentRequestId)) {
-            throw new Error("Riwayat stok sumber sudah tidak tersedia atau sudah dikoreksi melalui pengajuan lain.");
-          }
-          if (baseRequestSnap.data().menuId !== menuId
-            || (!isSuperadminActor && baseRequestSnap.data().partnerId !== requestData.partnerId)) {
-            throw new Error("Riwayat koreksi tidak cocok dengan menu dan mitra.");
-          }
-          const baseBusinessDate = String(baseRequestSnap.data().businessDate || dayKeyFromTimestamp(baseRequestSnap.data().receivedAt || baseRequestSnap.data().createdAt));
-          if (baseBusinessDate !== businessDate && !isSuperadminActor) {
-            throw new Error("Koreksi stok dari hari sebelumnya tidak dapat diterapkan ke stok hari ini. Buat pengajuan stok baru.");
-          }
-          stockDelta = Number(requestData.deltaQty);
-          if (!Number.isSafeInteger(stockDelta) || stockDelta === 0) throw new Error("Selisih penyesuaian stok tidak valid.");
-          movementType = "adjustment";
-          movementQty = Math.abs(stockDelta);
-          adjustmentType = stockDelta > 0 ? "ditambah" : "dikurang";
-        } else {
-          stockDelta = qty;
-          movementQty = qty;
-        }
-      } else if (!isFutureSchedule && lockSnap.exists()) {
-        throw new Error("Mitra sudah memiliki pengajuan stok untuk menu ini. Buka Pengajuan Stok lalu setujui atau tolak pengajuan tersebut agar tidak terjadi stok ganda.");
-      }
-      let stockBefore;
-      if (isFutureSchedule) {
-        const scheduledRows = (preparedScheduledRows || [])
-          .filter(row => String(row.menuId || "") === menuId && movementBusinessDate(row) === businessDate);
-        stockBefore = Math.max(0, scheduledRows.reduce((sum, row) => sum + movementStockDelta(row), 0));
-      } else {
-        if (requestId && isPartnerStockMenu(menu)
-          && String(menu.stockBusinessDate || "") !== businessDate) {
-          stockPhase = "memvalidasi ledger menu dan cabang terpilih dengan transaksi";
-          if (!Array.isArray(preparedLedgerRows)) {
-            throw new Error("Tanggal saldo menu berubah ketika pengajuan sedang diproses. Muat ulang pengajuan lalu coba terima kembali.");
-          }
-          const ledgerBalance = preparedLedgerRows.reduce((sum, row) => {
-            const delta = movementStockDelta(row);
-            if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(sum + delta)) {
-              throw new Error("Catatan ledger memiliki jumlah yang tidak valid. Penerimaan dibatalkan agar saldo tidak berubah keliru.");
-            }
-            return sum + delta;
-          }, 0);
-          stockBefore = Math.max(0, ledgerBalance);
-        } else {
-          stockBefore = menuStockForDate(menu, businessDate, false);
-        }
-      }
-      const stockAfter = stockBefore + stockDelta;
-      if (!Number.isSafeInteger(stockAfter) || stockAfter < 0) {
-        throw new Error(stockDelta < 0
-          ? `Stok tersedia hanya ${integer(stockBefore)} unit. Pengurangan ${integer(Math.abs(stockDelta))} unit tidak dapat dilakukan karena stok tidak mencukupi.`
-          : "Jumlah stok melebihi batas angka yang aman.");
-      }
-      const createdAt = serverTimestamp();
-      const manualStockInputDates = !requestId
-        ? [...new Set([
-            ...(Array.isArray(menu.manualStockInputDates)
-              ? menu.manualStockInputDates.filter(value => /^\d{4}-\d{2}-\d{2}$/.test(String(value)) && String(value) >= todayKey)
-              : []),
-            businessDate
-          ])].sort()
-        : null;
-      if (!isFutureSchedule) {
-        stockPhase = "memperbarui saldo menu untuk penerimaan pengajuan";
-        tx.update(menuRef, {
-          stock: stockAfter,
-          ...(isPartnerStockMenu(menu) ? { stockBusinessDate: businessDate } : {}),
-          ...(manualStockInputDates ? { manualStockInputDates } : {}),
-          updatedAt: createdAt, lastMovementId: movementRef.id
-        });
-      } else if (manualStockInputDates) {
-        // Simpan penanda jadwal manual tanpa mengubah saldo sebelum tanggal target.
-        tx.update(menuRef, { manualStockInputDates });
-      }
-      stockPhase = "membuat catatan pergerakan penerimaan stok";
-      setBranchTransaction(tx, movementRef, {
-        type: movementType, qty: movementQty, businessDate,
-        ...(isFutureSchedule ? { scheduledForFuture: true } : {}),
-        ...(movementType === "adjustment" ? { adjustmentDelta: stockDelta, changeType: adjustmentType } : {}),
-        menuId, menuName: menu.name, partnerId: menu.partnerId || null,
-        partnerName: menu.partnerName || "—", stockBefore, stockAfter,
-        note: String(payload.note || (movementType === "adjustment" ? `Koreksi stok mitra: ${adjustmentType}` : "")),
-        source: requestId ? (movementType === "adjustment" ? "partner_stock_adjustment" : "partner_request") : "manual",
-        branchId: requestedBranchId, requestId, actorUid, actorName, createdAt
-      });
-      if (requestId) {
-        stockPhase = "mengubah status pengajuan menjadi diterima";
-        tx.update(doc(db, "stockRequests", requestId), {
-          status: "received", receivedAt: createdAt, receivedBy: actorUid,
-          receivedByName: actorName, receivedQty: qty, receivedDelta: stockDelta, movementId: movementRef.id
-        });
-        if (adjustmentBaseRef) {
-          stockPhase = "memperbarui hubungan batch dengan koreksi yang diterima";
-          tx.update(adjustmentBaseRef, {
-            latestAdjustmentRequestId: requestId, adjustmentAcceptedAt: createdAt, adjustmentAcceptedBy: actorUid
-          });
-        }
-        if (lockSnap.exists() && String(lockSnap.data().requestId || "") === requestId) {
-          // Lock dilepas setelah transaksi penerimaan commit. Ini menghindari
-          // aturan Firestore saling bergantung antara update request dan delete lock.
-          shouldReleaseAcceptedRequestLock = true;
-        }
-      }
-      stockPhase = "menyimpan transaksi penerimaan stok ke Firebase";
-      return { menuName: menu.name, stockBefore, stockAfter, qty, stockDelta, requestId, adjustmentType, businessDate, scheduledForFuture: isFutureSchedule };
-    });
-
-    // Commit stok/status terlebih dahulu. Setelah request benar-benar berstatus
-    // received di server, baru hapus lock dengan Rules yang memvalidasi request itu.
-    if (requestId && shouldReleaseAcceptedRequestLock) {
-      stockPhase = "melepas pengunci setelah penerimaan stok tersimpan";
-      try {
-        const currentLock = await getDocFromServer(lockRef);
-        if (currentLock.exists() && String(currentLock.data().requestId || "") === requestId) {
-          await deleteDoc(lockRef);
-        }
-      } catch (lockError) {
-        console.error("Stok sudah tersimpan, tetapi pengunci pengajuan belum berhasil dilepas:", lockError);
-        transactionResult.lockReleasePending = true;
-        transactionResult.lockReleaseErrorCode = String(lockError?.code || "");
-      }
-    }
-    return transactionResult;
-    } catch (error) {
-      try { error.kalapStockPhase = stockPhase; } catch (_) {}
-      throw error;
-    }
+    return callReceiveStockHttp(payload, "menghubungi server penerimaan stok");
   }
+  if (name === "expireStaleStockRequests") {
+    return callReceiveStockHttp({ ...payload, action: "expireStaleStockRequests" }, "memperbarui pengajuan stok kedaluwarsa");
+  }
+
   if (name === "reviseStockRequest") {
     let revisionPhase = "memeriksa akun dan pengajuan koreksi";
     try {
@@ -5417,6 +4684,66 @@ function subscribeMenuCatalog() {
     ], onDataErrorFor("Katalog menu / menuArchives")
   );
 }
+function subscribeManualStockMenuCatalog() {
+  if (!["superadmin", "spv"].includes(profile?.role)) return;
+  const branchKey = effectiveBranchId() || "all";
+  if (manualStockMenuCatalogBranchKey !== branchKey) {
+    manualStockMenuCatalogRows = [];
+    manualStockMenuCatalogReady = false;
+    manualStockMenuCatalogBranchKey = branchKey;
+  }
+  if (manualStockMenuCatalogListenerBranchKey === branchKey) return;
+  manualStockMenuCatalogListenerBranchKey = branchKey;
+
+  const menuQuery = branchQuery("menus", orderBy("name", "asc"), limit(3000));
+  const localUnsubscribers = [];
+  const onRows = (rows, cacheInfo = {}) => {
+    if ((effectiveBranchId() || "all") !== branchKey) return;
+    manualStockMenuCatalogRows = rows.slice().sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true })
+    );
+    manualStockMenuCatalogReady = true;
+    // Gunakan katalog yang sama untuk tabel pencarian dan modal Input.
+    // Ini menggantikan pembacaan getDoc berulang untuk setiap menu pengajuan.
+    store.menus = manualStockMenuCatalogRows;
+    menusLoaded = true;
+    requestPageMenusPartial = false;
+    renderIfPage("requests");
+    const lookup = $("#manual-stock-lookup");
+    if (lookup) {
+      lookup.disabled = false;
+      lookup.placeholder = "Scan QR atau ketik nama menu...";
+      $("#manual-stock-catalog-status")?.classList.add("hidden");
+      if (document.activeElement === document.body) lookup.focus();
+    }
+  };
+  startDailyCachedCollectionSubscription(
+    localUnsubscribers,
+    menuQuery,
+    "menus",
+    onRows,
+    periodStart => [
+      { query: branchQuery("menus", where("createdAt", ">=", periodStart), limit(3000)) },
+      { query: branchQuery("menus", where("updatedAt", ">=", periodStart), limit(3000)) },
+      {
+        query: branchQuery("menuArchives", where("archivedAt", ">=", periodStart), limit(3000)),
+        deletedIdsFromSnapshot: snapshot => snapshot.docs.map(item => item.data().originalMenuId || item.id)
+      }
+    ],
+    error => {
+      if ((effectiveBranchId() || "all") !== branchKey) return;
+      console.warn("Katalog untuk input stok manual gagal dimuat:", error);
+      const status = $("#manual-stock-catalog-status");
+      if (status) status.textContent = "Daftar menu belum berhasil dimuat. Periksa koneksi lalu buka ulang Input.";
+      onDataError(error, "Katalog menu input stok manual");
+    }
+  );
+  pageScopedUnsubscribers.push(() => {
+    safeUnsubscribe(localUnsubscribers);
+    if (manualStockMenuCatalogListenerBranchKey === branchKey) manualStockMenuCatalogListenerBranchKey = "";
+  });
+}
+
 function subscribePartnerDirectory() {
   if (!["superadmin", "spv"].includes(profile?.role)) return;
   const partnerQuery = branchQuery("partners", orderBy("name", "asc"), limit(2000));
@@ -5459,13 +4786,16 @@ function subscribeStockRequestsForPage(dateKey = stockDailyDateKey) {
     const end = new Date(start.getTime() + 86400000);
     // Query pertama membaca dokumen baru melalui tanggal operasional. Query kedua
     // menangkap data lama yang belum memiliki businessDate, tetap pada tanggal dibuat.
-    const requestQueries = [
-      branchQuery("stockRequests", where("businessDate", "==", subscribedDateKey), limit(1000)),
-      branchQuery("stockRequests",
-        where("createdAt", ">=", Timestamp.fromDate(start)),
-        where("createdAt", "<", Timestamp.fromDate(end)),
-        orderBy("createdAt", "desc"), limit(1000))
-    ];
+    const requestByCreatedAtQuery = branchQuery("stockRequests",
+      where("createdAt", ">=", Timestamp.fromDate(start)),
+      where("createdAt", "<", Timestamp.fromDate(end)),
+      orderBy("createdAt", "desc"), limit(1000));
+    const requestQueries = subscribedDateKey === jakartaDateKey(new Date())
+      ? [requestByCreatedAtQuery]
+      : [
+          branchQuery("stockRequests", where("businessDate", "==", subscribedDateKey), limit(1000)),
+          requestByCreatedAtQuery
+        ];
     requestPageMenuDetailsLoadToken += 1;
     stockRequestsPageUnsubscriber = subscribeMergedDocumentQueries(requestQueries, rows => {
       if (subscribedDateKey !== stockDailyDateKey || activePage !== "requests") return;
@@ -5473,7 +4803,11 @@ function subscribeStockRequestsForPage(dateKey = stockDailyDateKey) {
       store.stockRequests = sortNewest(rows);
       updateRequestNavBadge();
       renderIfPage("requests");
-      void loadRequestPageMenuDetails(rows, subscribedDateKey, menuLoadToken);
+      // Mulai pemanasan katalog setelah hasil pengajuan pertama tampil.
+      // Katalog ini juga dipakai tabel untuk pencarian barcode; tidak perlu
+      // membaca setiap dokumen menu satu per satu untuk setiap pengajuan.
+      // Modal Input tidak melakukan fetch sendiri saat tombol ditekan.
+      if (["superadmin", "spv"].includes(profile?.role)) subscribeManualStockMenuCatalog();
     }, false, null, (error, queryIndex) => onDataError(error,
       queryIndex === 0 ? "Pengajuan berdasarkan tanggal operasional" : "Pengajuan lama berdasarkan tanggal dibuat"));
   } else if (profile?.role === "partner" && profile.partnerId) {
@@ -5610,13 +4944,15 @@ function startPageSubscriptions(page) {
   const role = profile.role;
   const staff = ["superadmin", "spv"].includes(role);
   const needsMenus = ["pos", "stock", "newMenu", "partners", "labels", "partnerHome", "partnerMenu", "partnerSales", "partnerSticker"].includes(page)
-    || (page === "requests" && (role === "partner" || staff));
+    || (page === "requests" && role === "partner");
   const needsPartners = ["stock", "newMenu", "partners", "labels", "partnerTransfers"].includes(page);
   if (page === "requests" && staff) {
-    // Halaman ini juga membutuhkan katalog penuh untuk input manual.
-    // Pertahankan cache menu yang sudah ada; katalog diperbarui oleh listener halaman.
-    requestPageMenusPartial = false;
+    // Tabel pengajuan memakai detail menu yang diperlukan saja; katalog penuh
+    // dihangatkan terpisah setelah snapshot pengajuan pertama agar tidak menahan halaman.
+    requestPageMenusPartial = true;
     requestPageMenuDetailsCache = new Map();
+    store.menus = [];
+    menusLoaded = false;
   }
   if (needsMenus) subscribeMenuCatalog();
   if (needsPartners) subscribePartnerDirectory();
@@ -5817,7 +5153,10 @@ function subscribeStockDailyDate(dateKey = stockDailyDateKey) {
       orderBy("createdAt", "desc"), limit(3000));
     const byBusinessDate = branchQuery("stockMovements",
       where("businessDate", "==", stockDailyDateKey), limit(3000));
-    stockDailyUnsubscriber = subscribeMergedDocumentQueries([byCreatedAt, byBusinessDate], rows => {
+    const movementQueries = subscribedDateKey === jakartaDateKey(new Date())
+      ? [byCreatedAt]
+      : [byCreatedAt, byBusinessDate];
+    stockDailyUnsubscriber = subscribeMergedDocumentQueries(movementQueries, rows => {
       store.dailyStockMovements = sortNewest(rows);
       if (profile?.role === "superadmin" && partnerManagementTodayDateKey === subscribedDateKey
         && !partnerManagementTodayUnsubscriber) {
@@ -11059,7 +10398,8 @@ async function openManualStockInputModal(event) {
   if (targetBusinessDate < todayBusinessDate) return toast("Input stok hanya dapat dilakukan untuk hari ini atau tanggal yang akan datang.", "error");
   const futureTarget = targetBusinessDate > todayBusinessDate;
   const root = $("#modal-root");
-  const menuCatalogReady = !requestPageMenusPartial && (menusLoaded || store.menus.length > 0);
+  const currentManualCatalogBranch = effectiveBranchId() || "all";
+  const menuCatalogReady = manualStockMenuCatalogReady && manualStockMenuCatalogBranchKey === currentManualCatalogBranch;
   const targetDateLabel = formatDate(dateFromKey(targetBusinessDate), { day: "numeric", month: "long", year: "numeric" });
   root.innerHTML = `<div class="modal-backdrop" data-manual-stock-backdrop><section class="modal"><div class="modal-head"><div><h2>Input stok manual</h2><p>Tujuan tanggal: <strong>${targetDateLabel}</strong>. Scan QR/barcode menu atau ketik nama menu.${futureTarget ? " Stok akan dijadwalkan dan baru tersedia saat tanggal tersebut dimulai." : " Stok hanya ditambahkan jika tidak ada pengajuan yang menunggu."}</p></div><button class="modal-close" data-manual-stock-close>×</button></div>
     <form id="manual-stock-input-form"><div class="form-field"><label>Scan QR / cari nama menu</label><input id="manual-stock-lookup" type="search" autocomplete="off" placeholder="${menuCatalogReady ? "Scan QR atau ketik nama menu..." : "Menyiapkan daftar menu..."}" ${menuCatalogReady ? "" : "disabled"} autofocus><div id="manual-stock-catalog-status" class="helper-text ${menuCatalogReady ? "hidden" : ""}">Daftar menu sedang disiapkan dari data halaman.</div></div>
@@ -11078,7 +10418,7 @@ async function openManualStockInputModal(event) {
     if (event.target === item || item.matches("[data-manual-stock-close]")) close();
   }));
 
-  const selectMenu = async menu => {
+  const selectMenu = menu => {
     if (!menu) return;
     root.querySelector('[name="menuId"]').value = menu.id;
     lookup.value = `${menu.name} · ${menuQrPayload(menu)}`;
@@ -11088,28 +10428,11 @@ async function openManualStockInputModal(event) {
     quantityFields.classList.add("hidden");
     pendingBox.classList.add("hidden");
     pendingBox.innerHTML = "";
-    let pending = store.stockRequests.filter(request => request.menuId === menu.id
-      && String(request.businessDate || dayKeyFromTimestamp(request.createdAt)) === targetBusinessDate
-      && ["pending", "revised"].includes(request.status));
-    if (!futureTarget) {
-      try {
-        const lockSnap = await getDoc(doc(db, "stockRequestLocks", menu.id));
-        if (lockSnap.exists()) {
-          const lock = lockSnap.data();
-          const requestSnap = lock.requestId ? await getDoc(doc(db, "stockRequests", lock.requestId)) : null;
-          if (requestSnap?.exists() && ["pending", "revised"].includes(requestSnap.data().status)
-            && String(requestSnap.data().businessDate || dayKeyFromTimestamp(requestSnap.data().createdAt)) === targetBusinessDate) {
-            const lockedRequest = { id: requestSnap.id, ...requestSnap.data() };
-            if (!pending.some(row => row.id === lockedRequest.id)) pending.push(lockedRequest);
-            if (!store.stockRequests.some(row => row.id === lockedRequest.id)) store.stockRequests.push(lockedRequest);
-          }
-        }
-      } catch (error) {
-        console.warn("Pemeriksaan pengajuan aktif gagal:", error);
-        toast("Status pengajuan tidak dapat diperiksa. Jangan input manual sebelum data tersinkron.", "error");
-        pending = pending.length ? pending : [{ id: "", menuId: menu.id, menuName: menu.name, partnerName: menu.partnerName, qty: 0, status: "pending", checkFailed: true }];
-      }
-    }
+    const pending = [...store.stockRequests, ...store.pendingStockRequests]
+      .filter((request, index, rows) => rows.findIndex(item => item.id === request.id) === index)
+      .filter(request => request.menuId === menu.id
+        && String(request.businessDate || dayKeyFromTimestamp(request.createdAt)) === targetBusinessDate
+        && ["pending", "revised"].includes(String(request.status || "").toLowerCase()));
     if (pending.length) {
       pendingBox.classList.remove("hidden");
       const pendingQty = pending.reduce((sum, row) => sum + Math.max(0, Number(row.qty || 0)), 0);
@@ -11124,11 +10447,11 @@ async function openManualStockInputModal(event) {
   const drawMatches = () => {
     const q = lookup.value.trim().toLowerCase();
     if (!q) { results.innerHTML = ""; return; }
-    const matches = store.menus.filter(menu => menu.active !== false
+    const matches = manualStockMenuCatalogRows.filter(menu => menu.active !== false && menu.deleted !== true
       && [menu.name, menuBarcode(menu), menuQrPayload(menu), menu.barcode, menu.partnerName].some(value => String(value || "").toLowerCase().includes(q))).slice(0, 8);
     results.innerHTML = matches.map(menu => `<button type="button" data-manual-stock-select="${menu.id}"><strong>${escapeHtml(menu.name)}</strong><br><small>${escapeHtml(menu.partnerName || "—")} · stok ${integer(menuStockForDate(menu))} · QR ${escapeHtml(menuQrPayload(menu))}</small></button>`).join("")
       || `<div class="helper-text">Menu tidak ditemukan. Pastikan menu sudah didaftarkan di Menu Baru.</div>`;
-    results.querySelectorAll("[data-manual-stock-select]").forEach(button => button.addEventListener("click", () => selectMenu(store.menus.find(menu => menu.id === button.dataset.manualStockSelect))));
+    results.querySelectorAll("[data-manual-stock-select]").forEach(button => button.addEventListener("click", () => selectMenu(manualStockMenuCatalogRows.find(menu => menu.id === button.dataset.manualStockSelect))));
   };
   lookup.addEventListener("input", drawMatches);
   if (menuCatalogReady) lookup.focus();
@@ -11136,8 +10459,8 @@ async function openManualStockInputModal(event) {
     if (event.key !== "Enter") return;
     event.preventDefault();
     const q = lookup.value.trim().toLowerCase();
-    const exact = store.menus.find(menu => menu.active !== false && [menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(value => String(value || "").toLowerCase() === q));
-    const matches = exact ? [exact] : store.menus.filter(menu => menu.active !== false && String(menu.name || "").trim().toLowerCase() === q);
+    const exact = manualStockMenuCatalogRows.find(menu => menu.active !== false && [menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(value => String(value || "").toLowerCase() === q));
+    const matches = exact ? [exact] : manualStockMenuCatalogRows.filter(menu => menu.active !== false && menu.deleted !== true && String(menu.name || "").trim().toLowerCase() === q);
     if (matches.length === 1) selectMenu(matches[0]);
     else if (matches.length > 1) drawMatches();
     else toast("Menu tidak ditemukan. Ketik nama menu atau scan QR yang terdaftar.", "error");
@@ -11146,7 +10469,7 @@ async function openManualStockInputModal(event) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = Object.fromEntries(new FormData(form));
-    const menu = store.menus.find(row => row.id === data.menuId);
+    const menu = manualStockMenuCatalogRows.find(row => row.id === data.menuId);
     if (!menu) return toast("Pilih menu terlebih dahulu.", "error");
     const businessDate = targetBusinessDate;
     const todayKey = jakartaDateKey(new Date());
