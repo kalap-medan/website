@@ -919,6 +919,25 @@ service cloud.firestore {
     match /stockRequests/{requestId} {
       // Superadmin aktif boleh menerima, menolak, merevisi, dan membatalkan pengajuan.
       allow update, delete: if isSuperadmin();
+      // SPV hanya boleh menandai pengajuan lama di cabangnya sendiri sebagai expired.
+      // Ini diperlukan sebelum input stok manual agar lock dari tanggal sebelumnya dilepas.
+      allow update: if isSpv()
+        // Perubahan di bawah tidak mengubah menu, mitra, atau cabang; cukup
+        // validasi dokumen sumber agar akses metadata lama tetap konsisten.
+        && stockRequestBelongsToBranch(resource.data)
+        && resource.data.status in ['pending', 'revised']
+        && request.resource.data.status == 'expired'
+        && request.resource.data.expiredAt == request.time
+        && request.resource.data.expiredBy == request.auth.uid
+        && request.resource.data.expiredByName is string
+        && request.resource.data.expiredForBusinessDate is string
+        && request.resource.data.expiredForBusinessDate.size() == 10
+        && (!resource.data.keys().hasAny(['businessDate'])
+          || !(resource.data.businessDate is string)
+          || resource.data.businessDate < request.resource.data.expiredForBusinessDate)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'expiredAt', 'expiredBy', 'expiredByName', 'expiredForBusinessDate'
+        ]);
       allow read: if (isStaff() && stockRequestBelongsToBranch(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId);
 
       // Pengajuan baru atau permintaan koreksi terhadap satu batch stok yang sudah diterima.

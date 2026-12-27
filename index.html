@@ -5379,6 +5379,15 @@ function subscribeMenuCatalog() {
     store.menus = rows.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id", { sensitivity: "base", numeric: true }));
     menusLoaded = true;
     menusDataFromDailyCache = cacheInfo.cached === true;
+    if (!requestPageMenusPartial) {
+      const manualLookup = $("#manual-stock-lookup");
+      if (manualLookup) {
+        manualLookup.disabled = false;
+        manualLookup.placeholder = "Scan QR atau ketik nama menu...";
+        $("#manual-stock-catalog-status")?.classList.add("hidden");
+        if (document.activeElement === document.body || document.activeElement === manualLookup) manualLookup.focus();
+      }
+    }
     if (cart.size) reconcileCart();
     if (profile?.role === "superadmin" && activePage === "stock" && cacheInfo.cached !== true && cacheInfo.fromCache !== true) {
       reconcileLegacyDeletedMenus(store.menus).catch(error => console.error("Rekonsiliasi menu lama gagal:", error));
@@ -5601,12 +5610,12 @@ function startPageSubscriptions(page) {
   const role = profile.role;
   const staff = ["superadmin", "spv"].includes(role);
   const needsMenus = ["pos", "stock", "newMenu", "partners", "labels", "partnerHome", "partnerMenu", "partnerSales", "partnerSticker"].includes(page)
-    || (page === "requests" && role === "partner");
+    || (page === "requests" && (role === "partner" || staff));
   const needsPartners = ["stock", "newMenu", "partners", "labels", "partnerTransfers"].includes(page);
   if (page === "requests" && staff) {
-    store.menus = [];
-    menusLoaded = false;
-    requestPageMenusPartial = true;
+    // Halaman ini juga membutuhkan katalog penuh untuk input manual.
+    // Pertahankan cache menu yang sudah ada; katalog diperbarui oleh listener halaman.
+    requestPageMenusPartial = false;
     requestPageMenuDetailsCache = new Map();
   }
   if (needsMenus) subscribeMenuCatalog();
@@ -11043,27 +11052,17 @@ async function deleteReceivedStockRequest(requestId, button) {
 
 async function openManualStockInputModal(event) {
   if (!["superadmin", "spv"].includes(profile?.role)) return toast("Input stok manual hanya dapat dilakukan Admin/SPV.", "error");
-  const triggerButton = event?.currentTarget || $("#open-manual-stock-input");
-  if (!menusLoaded || requestPageMenusPartial) {
-    setBusy(triggerButton, true, "Memuat menu...");
-    try {
-      await ensureFullRequestMenuCatalog();
-    } catch (error) {
-      console.error("Katalog menu untuk input manual gagal dimuat:", error);
-      toast(`Katalog menu gagal dimuat: ${friendlyError(error)}`, "error");
-      setBusy(triggerButton, false);
-      return;
-    }
-    setBusy(triggerButton, false);
-  }
+  // Katalog sudah disiapkan oleh listener halaman Pengajuan Stok, bukan saat tombol Input ditekan.
+  // Modal dapat langsung dibuka; kolom pencarian diaktifkan saat katalog pertama selesai dimuat.
   const targetBusinessDate = String(stockDailyDateKey || jakartaDateKey(new Date()));
   const todayBusinessDate = jakartaDateKey(new Date());
   if (targetBusinessDate < todayBusinessDate) return toast("Input stok hanya dapat dilakukan untuk hari ini atau tanggal yang akan datang.", "error");
   const futureTarget = targetBusinessDate > todayBusinessDate;
   const root = $("#modal-root");
+  const menuCatalogReady = !requestPageMenusPartial && (menusLoaded || store.menus.length > 0);
   const targetDateLabel = formatDate(dateFromKey(targetBusinessDate), { day: "numeric", month: "long", year: "numeric" });
   root.innerHTML = `<div class="modal-backdrop" data-manual-stock-backdrop><section class="modal"><div class="modal-head"><div><h2>Input stok manual</h2><p>Tujuan tanggal: <strong>${targetDateLabel}</strong>. Scan QR/barcode menu atau ketik nama menu.${futureTarget ? " Stok akan dijadwalkan dan baru tersedia saat tanggal tersebut dimulai." : " Stok hanya ditambahkan jika tidak ada pengajuan yang menunggu."}</p></div><button class="modal-close" data-manual-stock-close>×</button></div>
-    <form id="manual-stock-input-form"><div class="form-field"><label>Scan QR / cari nama menu</label><input id="manual-stock-lookup" type="search" autocomplete="off" placeholder="Scan QR atau ketik nama menu..." autofocus></div>
+    <form id="manual-stock-input-form"><div class="form-field"><label>Scan QR / cari nama menu</label><input id="manual-stock-lookup" type="search" autocomplete="off" placeholder="${menuCatalogReady ? "Scan QR atau ketik nama menu..." : "Menyiapkan daftar menu..."}" ${menuCatalogReady ? "" : "disabled"} autofocus><div id="manual-stock-catalog-status" class="helper-text ${menuCatalogReady ? "hidden" : ""}">Daftar menu sedang disiapkan dari data halaman.</div></div>
       <div id="manual-stock-search-results" class="manual-lookup-results"></div><div id="manual-stock-selected" class="manual-existing-banner"></div>
       <input type="hidden" name="menuId" value="">
       <div id="manual-stock-quantity-fields" class="hidden"><div class="form-field"><label>Jumlah stok masuk tanggal ${targetDateLabel}</label><input name="qty" type="number" min="1" max="100000" step="1" placeholder="Jumlah unit" required></div><div class="form-field"><label>Catatan (opsional)</label><input name="note" maxlength="160" placeholder="Contoh: stok kiriman tanggal ${targetDateLabel}"></div><div class="form-actions"><button class="btn btn-primary" type="submit">Simpan stok</button></div></div>
@@ -11132,6 +11131,7 @@ async function openManualStockInputModal(event) {
     results.querySelectorAll("[data-manual-stock-select]").forEach(button => button.addEventListener("click", () => selectMenu(store.menus.find(menu => menu.id === button.dataset.manualStockSelect))));
   };
   lookup.addEventListener("input", drawMatches);
+  if (menuCatalogReady) lookup.focus();
   lookup.addEventListener("keydown", event => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -11175,7 +11175,6 @@ async function openManualStockInputModal(event) {
     } catch (error) { toast(stockFirestoreError("Input stok manual", error), "error"); }
     finally { setBusy(button, false); }
   });
-  lookup.focus();
 }
 
 function openDailyStockEditModal(movementId) {
