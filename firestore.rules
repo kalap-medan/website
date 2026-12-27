@@ -46,6 +46,15 @@ service cloud.firestore {
     function branchDataCanUpdate() {
       return branchDataMatches(resource.data) && branchDataMatches(request.resource.data);
     }
+    // Lock lama terkadang menyimpan metadata cabang yang tidak lengkap atau
+    // sudah tidak sinkron setelah migrasi cabang. SPV tetap hanya boleh
+    // mengakses lock jika pengajuan yang dirujuk benar-benar milik cabangnya.
+    function stockRequestLockLinkedToBranch(menuId, lockData) {
+      return lockData.get('requestId', null) is string
+        && exists(/databases/$(database)/documents/stockRequests/$(lockData.requestId))
+        && get(/databases/$(database)/documents/stockRequests/$(lockData.requestId)).data.menuId == menuId
+        && branchDataMatches(get(/databases/$(database)/documents/stockRequests/$(lockData.requestId)).data);
+    }
     function closingDocumentId(branchId, dateKey) {
       return branchId == 'cabang-1' ? dateKey : branchId + '__' + dateKey;
     }
@@ -1190,6 +1199,9 @@ service cloud.firestore {
           // setelah pengajuan lama kedaluwarsa dan lock sudah dilepas.
           !exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
           || branchDataMatches(resource.data)
+          // Untuk lock lama, validasi cabang melalui pengajuan yang dirujuk,
+          // bukan hanya metadata branchId pada lock.
+          || stockRequestLockLinkedToBranch(menuId, resource.data)
         )) || (isPartner()
           && (!exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
             || resource.data.partnerId == myProfile().partnerId));
@@ -1227,7 +1239,15 @@ service cloud.firestore {
         !exists(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
         || (existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
           && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status in ['received', 'rejected', 'voided', 'expired'])
-      )) || (isPartner()
+      ))
+        // Jalur terbatas untuk lock lama yang metadata cabangnya tidak sinkron:
+        // hanya dapat dihapus setelah pengajuan tertaut di cabang SPV menjadi
+        // status terminal. Hak akses ke cabang lain tidak berubah.
+        || (isStaff()
+          && stockRequestLockLinkedToBranch(menuId, resource.data)
+          && existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
+          && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status in ['received', 'rejected', 'voided', 'expired'])
+        || (isPartner()
         && resource.data.partnerId == myProfile().partnerId
         && existsAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId))
         && getAfter(/databases/$(database)/documents/stockRequests/$(resource.data.requestId)).data.status == 'expired'
