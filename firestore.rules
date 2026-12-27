@@ -46,14 +46,32 @@ service cloud.firestore {
     function branchDataCanUpdate() {
       return branchDataMatches(resource.data) && branchDataMatches(request.resource.data);
     }
-    // Lock lama terkadang menyimpan metadata cabang yang tidak lengkap atau
-    // sudah tidak sinkron setelah migrasi cabang. SPV tetap hanya boleh
-    // mengakses lock jika pengajuan yang dirujuk benar-benar milik cabangnya.
+    // Pengajuan lama dapat memiliki metadata branchId yang belum sinkron.
+    // Akses SPV tetap dibatasi ke menu pada cabangnya sendiri dan partner yang sama.
+    function stockMenuLinkedToBranch(menuId, partnerId) {
+      let menuPath = /databases/$(database)/documents/menus/$(menuId);
+      return menuId is string
+        && menuId.size() > 0
+        && exists(menuPath)
+        && branchDataMatches(get(menuPath).data)
+        && (partnerId == null || get(menuPath).data.get('partnerId', null) == partnerId);
+    }
+    function stockRequestBelongsToBranch(requestData) {
+      return branchDataMatches(requestData)
+        || stockMenuLinkedToBranch(
+          requestData.get('menuId', null),
+          requestData.get('partnerId', null)
+        );
+    }
+    // Lock lama dapat menyimpan branchId/requestId yang tidak sinkron. Verifikasi
+    // tetap dilakukan melalui menu dan partner yang benar, bukan akses global SPV.
     function stockRequestLockLinkedToBranch(menuId, lockData) {
       return lockData.get('requestId', null) is string
         && exists(/databases/$(database)/documents/stockRequests/$(lockData.requestId))
         && get(/databases/$(database)/documents/stockRequests/$(lockData.requestId)).data.menuId == menuId
-        && branchDataMatches(get(/databases/$(database)/documents/stockRequests/$(lockData.requestId)).data);
+        && stockRequestBelongsToBranch(
+          get(/databases/$(database)/documents/stockRequests/$(lockData.requestId)).data
+        );
     }
     function closingDocumentId(branchId, dateKey) {
       return branchId == 'cabang-1' ? dateKey : branchId + '__' + dateKey;
@@ -901,7 +919,7 @@ service cloud.firestore {
     match /stockRequests/{requestId} {
       // Superadmin aktif boleh menerima, menolak, merevisi, dan membatalkan pengajuan.
       allow update, delete: if isSuperadmin();
-      allow read: if (isStaff() && branchDataMatches(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId);
+      allow read: if (isStaff() && stockRequestBelongsToBranch(resource.data)) || (isPartner() && resource.data.partnerId == myProfile().partnerId);
 
       // Pengajuan baru atau permintaan koreksi terhadap satu batch stok yang sudah diterima.
       allow create: if isPartner()
@@ -1148,7 +1166,7 @@ service cloud.firestore {
               'qty', 'receivedQty', 'editedAt', 'editedBy', 'editedByName', 'editNote'
             ]))
         ))
-        || ((((isStaff() && branchDataCanUpdate())) || (isPartner() && resource.data.partnerId == myProfile().partnerId))
+        || ((((isStaff() && stockRequestBelongsToBranch(resource.data))) || (isPartner() && resource.data.partnerId == myProfile().partnerId))
           && resource.data.status in ['pending', 'revised']
           && request.resource.data.status == 'expired'
           && request.resource.data.expiredAt == request.time
@@ -1202,6 +1220,9 @@ service cloud.firestore {
           // Untuk lock lama, validasi cabang melalui pengajuan yang dirujuk,
           // bukan hanya metadata branchId pada lock.
           || stockRequestLockLinkedToBranch(menuId, resource.data)
+          // Jika requestId/branchId pada lock lama tidak sinkron, SPV boleh
+          // memeriksa lock menu cabangnya sendiri selama partnerId tetap cocok.
+          || stockMenuLinkedToBranch(menuId, resource.data.get('partnerId', null))
         )) || (isPartner()
           && (!exists(/databases/$(database)/documents/stockRequestLocks/$(menuId))
             || resource.data.partnerId == myProfile().partnerId));
