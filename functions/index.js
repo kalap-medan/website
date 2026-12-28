@@ -196,7 +196,7 @@ const processManualReceiveStock = async (actorUidInput, payloadInput) => {
       if (!branchCheckSnap.exists || branchCheckSnap.data()?.active !== true) {
         throw new HttpsError("failed-precondition", "Cabang sudah tidak aktif.", { phase });
       }
-      if (!menuSnap.exists()) throw new HttpsError("not-found", "Menu tidak ditemukan.", { phase });
+      if (!menuSnap.exists) throw new HttpsError("not-found", "Menu tidak ditemukan.", { phase });
       const menu = menuSnap.data();
       const currentMenuBranchId = String(menu.branchId || "cabang-1").trim();
       if (currentMenuBranchId !== branchId) {
@@ -444,7 +444,7 @@ const processExpireStaleStockRequests = async (actorUidInput, payloadInput) => {
         expiredByName: String(currentActor.displayName || currentActor.email || "Admin/SPV"),
         expiredForBusinessDate: dateKey
       });
-      if (lockSnap?.exists()) {
+      if (lockSnap?.exists) {
         const lock = lockSnap.data() || {};
         const lockBranchId = String(lock.branchId || rowBranchId).trim();
         if (lockBranchId === rowBranchId && String(lock.requestId || "") === candidate.id) tx.delete(lockRef);
