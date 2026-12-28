@@ -4944,18 +4944,31 @@ async function ensureFullRequestMenuCatalog() {
 
 function subscribeLabelRequestsForPage() {
   if (profile?.role === "superadmin") {
-    pageScopedUnsubscribers.push(onSnapshot(branchQuery("labelPrintRequests", orderBy("createdAt", "desc"), limit(1000)), snap => {
-      store.labelPrintRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-      store.pendingLabelPrintRequests = store.labelPrintRequests.filter(row => row.status === "pending");
-      pendingLabelPrintRequestsLoaded = true;
-      updateLabelPrintNavBadge();
-      renderIfPage("labels");
-    }, onDataError));
-  } else if (profile?.role === "partner" && profile.partnerId) {
-    pageScopedUnsubscribers.push(onSnapshot(branchQuery("labelPrintRequests", where("partnerId", "==", profile.partnerId), limit(1000)), snap => {
-      store.labelPrintRequests = sortNewest(snap.docs.map(item => ({ id: item.id, ...item.data() })));
-      renderIfPage("partnerSticker");
-    }, onDataError));
+    // Antrean pending Superadmin sudah dipelihara oleh listener ringkas global.
+    // Jangan memasang listener kedua yang membaca seluruh riwayat cetak.
+    return;
+  }
+  if (profile?.role === "partner" && profile.partnerId) {
+    const partnerId = String(profile.partnerId);
+    const printedSince = Timestamp.fromDate(new Date(Date.now() - PARTNER_STICKER_PRINT_STATUS_TTL_MS));
+    const pendingQuery = branchQuery("labelPrintRequests",
+      where("partnerId", "==", partnerId),
+      where("status", "==", "pending"), limit(1000));
+    const recentPrintedQuery = branchQuery("labelPrintRequests",
+      where("partnerId", "==", partnerId),
+      where("status", "==", "printed"),
+      where("printedAt", ">=", printedSince), limit(1000));
+    pageScopedUnsubscribers.push(subscribeMergedDocumentQueries(
+      [pendingQuery, recentPrintedQuery],
+      rows => {
+        store.labelPrintRequests = sortNewest(rows);
+        renderIfPage("partnerSticker");
+      },
+      false,
+      null,
+      (error, queryIndex) => onDataError(error,
+        queryIndex === 0 ? "Pengajuan stiker Mitra yang menunggu" : "Status stiker Mitra yang baru dicetak")
+    ));
   }
 }
 
@@ -5125,26 +5138,53 @@ function startSubscriptions() {
     if (activePage === "profile") renderPage();
   }, onDataErrorFor("Profil akun aktif")));
 
-  // Keep only compact navigation queues globally. Heavy data listeners are
-  // started on demand by startPageSubscriptions() for the page being viewed.
+  // Badge pengajuan stok hanya memerlukan request terbuka pada tanggal berjalan.
+  // Gabungkan businessDate hari ini dengan data legacy tanpa businessDate yang
+  // dibuat hari ini; ini menghindari pembacaan seluruh antrean lintas tanggal.
   if (["superadmin", "spv"].includes(role)) {
-    unsubscribers.push(onSnapshot(branchQuery("stockRequests", where("status", "in", ["pending", "revised"]), limit(2000)), snap => {
-      store.pendingStockRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
-      pendingStockRequestsLoaded = true;
-      updateRequestNavBadge();
-      if (activePage === "requests" || (role === "spv" && activePage === "dashboard")) renderPage();
-      if (activePage === "requests") {
-        expireStaleStockRequestsForDate(jakartaDateKey(new Date()), store.pendingStockRequests)
-          .catch(error => console.warn("Pembaruan pengajuan kedaluwarsa gagal:", error));
-      }
-    }, onDataErrorFor("Badge pengajuan stok")));
+    const todayKey = jakartaDateKey(new Date());
+    const start = dateFromKey(todayKey);
+    const end = new Date(start.getTime() + 86400000);
+    const openStatuses = ["pending", "revised"];
+    const byBusinessDate = branchQuery("stockRequests",
+      where("businessDate", "==", todayKey),
+      where("status", "in", openStatuses), limit(2000));
+    const byCreatedAt = branchQuery("stockRequests",
+      where("status", "in", openStatuses),
+      where("createdAt", ">=", Timestamp.fromDate(start)),
+      where("createdAt", "<", Timestamp.fromDate(end)),
+      orderBy("createdAt", "desc"), limit(2000));
+    unsubscribers.push(subscribeMergedDocumentQueries(
+      [byBusinessDate, byCreatedAt],
+      rows => {
+        const activeRows = rows.filter(row => ["pending", "revised"].includes(String(row.status || "").toLowerCase())
+          && String(row.businessDate || dayKeyFromTimestamp(row.createdAt)) === todayKey);
+        store.pendingStockRequests = activeRows;
+        pendingStockRequestsLoaded = true;
+        updateRequestNavBadge();
+        if (role === "spv" && activePage === "dashboard") renderPage();
+        if (activePage === "requests") {
+          expireStaleStockRequestsForDate(todayKey, store.pendingStockRequests)
+            .catch(error => console.warn("Pembaruan pengajuan kedaluwarsa gagal:", error));
+        }
+      },
+      false,
+      null,
+      (error, queryIndex) => onDataError(error,
+        queryIndex === 0 ? "Badge pengajuan berdasarkan tanggal operasional" : "Badge pengajuan legacy berdasarkan tanggal dibuat")
+    ));
   }
   if (role === "superadmin") {
     unsubscribers.push(onSnapshot(branchQuery("labelPrintRequests", where("status", "==", "pending"), limit(1000)), snap => {
-      store.pendingLabelPrintRequests = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      const rows = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+      store.pendingLabelPrintRequests = rows;
+      // Cetak Stiker Admin hanya menampilkan request yang masih menunggu.
+      // Pakai snapshot yang sama untuk antrean halaman dan badge navigasi.
+      store.labelPrintRequests = rows;
       pendingLabelPrintRequestsLoaded = true;
       updateLabelPrintNavBadge();
-    }, onDataError));
+      renderIfPage("labels");
+    }, onDataErrorFor("Antrean stiker menunggu")));
   }
   // Start only the active page. Dashboard users no longer preload menus,
   // partners, accounts, finance, closing history, labels, and other pages.
@@ -6067,7 +6107,7 @@ function partnerSaleBusinessDate(row) {
   return /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : dayKeyFromTimestamp(row?.createdAt);
 }
 function pendingStockRequestCount(dateKey = jakartaDateKey(new Date())) {
-  // Badge memakai listener kecil untuk status terbuka; riwayat lengkap hanya dimuat pada halaman pengajuan.
+  // Badge memakai antrean terbuka tanggal berjalan; riwayat lengkap hanya dimuat pada halaman pengajuan.
   const source = store.pendingStockRequests.length || pendingStockRequestsLoaded
     ? store.pendingStockRequests : store.stockRequests;
   const active = source.filter(row =>
