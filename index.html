@@ -78,6 +78,9 @@ input::placeholder, textarea::placeholder { color: #adb5ad; }
 .btn-dark { color: #fff; background: var(--dark); }
 .btn-light { color: #3f4941; background: #f0f3ed; }
 .btn-danger { color: #a94b44; background: #fff0ee; }
+.sticker-request-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.sticker-request-delete { width: 34px; min-width: 34px; height: 34px; padding: 0; }
+.sticker-request-delete svg { width: 16px; height: 16px; display: block; }
 .btn-wide { width: 100%; margin-top: 25px; padding: 14px; }
 .setup-note { margin-top: 17px; padding: 12px; border: 1px solid #f0d9a5; color: #8a632a; background: #fff9e9; border-radius: 9px; font-size: 11px; line-height: 1.6; }
 .setup-note code { color: #614419; }
@@ -1428,6 +1431,10 @@ const firebaseConfig = {
 const RECEIVE_STOCK_HTTP_REGION = "asia-southeast2";
 const RECEIVE_STOCK_HTTP_URL =
   `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveStockHttp`;
+const RECEIVE_MANUAL_STOCK_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveManualStockHttp`;
+const PARTNER_STICKER_REQUEST_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/createPartnerStickerRequestHttp`;
 
 // Perbaikan: jangan membandingkan config dengan nilai project tertentu.
 // Konfigurasi yang valid adalah config yang terisi dan bukan placeholder.
@@ -2535,7 +2542,12 @@ function menuQrPayload(menu) {
 
 // Operasi penerimaan dan pemeliharaan pengajuan stok diproses melalui Cloud Function.
 // Ini mencegah SPV perlu menulis langsung ke stockRequests/stockRequestLocks dari browser.
-async function callReceiveStockHttp(payload = {}, phaseLabel = "menghubungi server stok") {
+async function callReceiveStockHttp(
+  payload = {},
+  phaseLabel = "menghubungi server stok",
+  endpointUrl = RECEIVE_STOCK_HTTP_URL,
+  endpointName = "receiveStockHttp"
+) {
   if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
   const requestPayload = {
     ...payload,
@@ -2546,7 +2558,7 @@ async function callReceiveStockHttp(payload = {}, phaseLabel = "menghubungi serv
   let response;
   try {
     const idToken = await currentUser.getIdToken();
-    response = await fetch(RECEIVE_STOCK_HTTP_URL, {
+    response = await fetch(endpointUrl, {
       method: "POST",
       mode: "cors",
       credentials: "omit",
@@ -2577,7 +2589,7 @@ async function callReceiveStockHttp(payload = {}, phaseLabel = "menghubungi serv
     const serverError = responseBody?.error || {};
     const baseMessage = serverError.message
       || (response.status === 404
-        ? "Endpoint receiveStockHttp belum ditemukan. Deploy Cloud Function receiveStockHttp terlebih dahulu."
+        ? `Endpoint ${endpointName} belum ditemukan. Deploy Cloud Function ${endpointName} terlebih dahulu.`
         : `Server stok mengembalikan HTTP ${response.status}.`);
     const diagnosticMessage = String(serverError.details?.sourceMessage || "").trim();
     const error = new Error(diagnosticMessage
@@ -2597,12 +2609,69 @@ async function callReceiveStockHttp(payload = {}, phaseLabel = "menghubungi serv
   return responseBody.data;
 }
 
+async function callPartnerStickerRequestHttp(payload = {}) {
+  if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  let response;
+  try {
+    const idToken = await currentUser.getIdToken();
+    response = await fetch(PARTNER_STICKER_REQUEST_HTTP_URL, {
+      method: "POST",
+      mode: "cors",
+      credentials: "omit",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ data: payload }),
+      signal: controller.signal
+    });
+  } catch (fetchError) {
+    const detail = fetchError?.name === "AbortError"
+      ? "Permintaan pengajuan stiker melewati batas 90 detik."
+      : `Browser tidak menerima respons dari server pengajuan stiker (${fetchError?.message || "Failed to fetch"}). Periksa endpoint Cloud Functions, CORS, dan koneksi perangkat.`;
+    const error = new Error(detail);
+    error.code = "functions/unavailable";
+    error.cause = fetchError;
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  const responseText = await response.text();
+  let responseBody = null;
+  try { responseBody = responseText ? JSON.parse(responseText) : null; } catch (_) {}
+  if (!response.ok) {
+    const serverError = responseBody?.error || {};
+    const message = serverError.message || `Server pengajuan stiker mengembalikan HTTP ${response.status}.`;
+    const error = new Error(message);
+    error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
+    error.details = serverError.details || {};
+    throw error;
+  }
+  if (!responseBody?.data || typeof responseBody.data !== "object") {
+    const error = new Error("Server merespons, tetapi format hasil pengajuan stiker tidak sesuai.");
+    error.code = "functions/internal";
+    throw error;
+  }
+  return responseBody.data;
+}
+
 async function callApi(name, payload = {}) {
   const actorUid = currentUser?.uid;
   const actorName = profile?.displayName || profile?.email || "Pengguna";
 
   if (name === "receiveStock") {
     return callReceiveStockHttp(payload, "menghubungi server penerimaan stok");
+  }
+  if (name === "receiveManualStock") {
+    return callReceiveStockHttp(
+      payload,
+      "menyimpan stok manual",
+      RECEIVE_MANUAL_STOCK_HTTP_URL,
+      "receiveManualStockHttp"
+    );
   }
   if (name === "expireStaleStockRequests") {
     return callReceiveStockHttp({ ...payload, action: "expireStaleStockRequests" }, "memperbarui pengajuan stok kedaluwarsa");
@@ -7487,7 +7556,7 @@ function renderLabelsPage() {
       <td><strong>${escapeHtml(row.menuName || "Menu")}</strong><div class="muted">${money(row.price || 0)}</div></td>
       <td><strong>${integer(row.copies || 0)} stiker</strong></td>
       <td>${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</td>
-      <td><button type="button" class="btn btn-primary btn-sm" data-print-partner-sticker-request="${escapeHtml(row.id)}">Cetak</button></td>
+      <td><div class="sticker-request-actions"><button type="button" class="btn btn-primary btn-sm" data-print-partner-sticker-request="${escapeHtml(row.id)}">Cetak</button><button type="button" class="btn btn-danger sticker-request-delete" data-delete-partner-sticker-request="${escapeHtml(row.id)}" title="Hapus request" aria-label="Hapus request ${escapeHtml(row.menuName || "Menu")}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m3.5 3v6m5-6v6"/></svg></button></div></td>
     </tr>`).join("");
     return `<section class="panel sticker-partner-queue-group" style="margin-top:12px">
       <div class="panel-header"><div><h3 class="panel-title">${escapeHtml(group.partnerName)}</h3><div class="panel-subtitle">${integer(uniqueMenuCount)} menu · ${integer(group.requests.length)} pengajuan</div></div><span class="status pending">${integer(totalCopies)} stiker</span></div>
@@ -7887,6 +7956,7 @@ function attachPageEvents() {
   $$('[data-edit-received-stock]').forEach(button => button.addEventListener("click", () => openReceivedStockAdjustmentModal(button.dataset.editReceivedStock)));
   $$('[data-print-label]').forEach(button => button.addEventListener("click", () => openLabelModal(button.dataset.printLabel)));
   $$('[data-print-partner-sticker-request]').forEach(button => button.addEventListener("click", () => printPartnerStickerRequest(button.dataset.printPartnerStickerRequest, button)));
+  $$('[data-delete-partner-sticker-request]').forEach(button => button.addEventListener("click", () => deletePartnerStickerRequest(button.dataset.deletePartnerStickerRequest, button)));
   $("#label-print-form")?.addEventListener("submit", handleBulkLabelPrint);
   $("#label-unified-search")?.addEventListener("input", () => {
     labelSearchCurrentPage = 1;
@@ -9739,45 +9809,10 @@ async function partnerStickerSubmit(event) {
 
   setBusy(button, true, "Mengirim pengajuan...");
   try {
-    const liveProfileSnap = await getDocFromServer(doc(db, "users", currentUser.uid));
-    if (!liveProfileSnap.exists()) throw new Error("Profil Mitra tidak ditemukan.");
-    const liveProfile = liveProfileSnap.data();
-    if (liveProfile.active !== true || liveProfile.role !== "partner" || !liveProfile.partnerId) {
-      throw new Error("Profil akun harus aktif dan memiliki role Mitra serta partnerId yang valid.");
-    }
-
-    const menuSnap = await getDocFromServer(doc(db, "menus", selectedMenu.id));
-    if (!menuSnap.exists()) throw new Error(`Menu ${selectedMenu.name} tidak ditemukan.`);
-    const menu = { id: menuSnap.id, ...menuSnap.data() };
-    if (menu.partnerId !== liveProfile.partnerId) throw new Error(`Menu ${selectedMenu.name} bukan milik akun Mitra Anda. Pengajuan dibatalkan.`);
-    if (menu.active === false || menu.deleted === true) throw new Error(`Menu ${selectedMenu.name} tidak aktif dan tidak dapat diajukan untuk cetak stiker.`);
-    const branchId = String(menu.branchId || DEFAULT_BRANCH_ID);
-    const price = Number(menu.price || 0);
-    const menuName = String(menu.name || "").trim();
-    if (!menuName || !Number.isSafeInteger(price) || price < 0) throw new Error(`Data nama atau harga menu ${selectedMenu.name} tidak valid. Hubungi Admin.`);
-
-    const partnerName = String(liveProfile.partnerName || profile.partnerName || profile.displayName || "Mitra");
-    const requestedByName = String(liveProfile.displayName || profile.displayName || "Mitra");
-    const requestRef = doc(collection(db, "labelPrintRequests"));
-    const batch = writeBatch(db);
-    setBranchBatch(batch, requestRef, {
-      branchId,
-      partnerId: liveProfile.partnerId,
-      partnerName,
-      requestedBy: currentUser.uid,
-      requestedByName,
-      menuId: menu.id,
-      menuName,
-      price,
-      barcode: String(menu.barcode || ""),
-      copies,
-      status: "pending",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-    await batch.commit();
-
-    toast(`${integer(copies)} stiker untuk ${menuName} berhasil diajukan.`, "success");
+    // Server memeriksa ulang akun, partnerId, kepemilikan/status menu, harga,
+    // dan jumlah sebelum membuat dokumen antrean cetak stiker.
+    const result = await callPartnerStickerRequestHttp({ menuId, copies });
+    toast(`${integer(result.copies || copies)} stiker untuk ${result.menuName || selectedMenu.name} berhasil diajukan.`, "success");
     closePartnerQuantityModal();
     renderPage();
   } catch (error) {
@@ -9785,6 +9820,41 @@ async function partnerStickerSubmit(event) {
     toast(friendlyError(error), "error");
   } finally {
     setBusy(button, false);
+  }
+}
+
+async function deletePartnerStickerRequest(requestId, button) {
+  if (profile?.role !== "superadmin") return toast("Hanya Superadmin yang dapat menghapus request cetak stiker.", "error");
+  const request = store.labelPrintRequests.find(row => row.id === requestId && row.status === "pending");
+  if (!request) return toast("Request stiker sudah diproses atau tidak ditemukan.", "info");
+  const menuName = String(request.menuName || "Menu");
+  const partnerName = String(request.partnerName || "Mitra");
+  const copies = Math.max(0, Number(request.copies) || 0);
+  const confirmed = await kalapConfirm(
+    `Hapus request cetak ${integer(copies)} stiker untuk ${menuName} dari ${partnerName}? Tindakan ini hanya menghapus request antrean tersebut.`,
+    { title: "Hapus request cetak stiker", confirmText: "Hapus request", danger: true }
+  );
+  if (!confirmed) return;
+
+  setBusy(button, true, "Menghapus...");
+  try {
+    const requestRef = doc(db, "labelPrintRequests", requestId);
+    const liveSnap = await getDocFromServer(requestRef);
+    if (!liveSnap.exists()) throw new Error("Request cetak stiker sudah tidak tersedia.");
+    if (String(liveSnap.data()?.status || "") !== "pending") {
+      throw new Error("Request sudah diproses sehingga tidak dapat dihapus dari antrean.");
+    }
+    await deleteDoc(requestRef);
+    store.labelPrintRequests = store.labelPrintRequests.filter(row => row.id !== requestId);
+    store.pendingLabelPrintRequests = store.pendingLabelPrintRequests.filter(row => row.id !== requestId);
+    updateLabelPrintNavBadge();
+    toast(`Request stiker ${menuName} berhasil dihapus.`, "success");
+    if (activePage === "labels") renderPage();
+  } catch (error) {
+    console.error("Penghapusan request cetak stiker gagal:", error);
+    toast(friendlyError(error), "error");
+  } finally {
+    if (button?.isConnected) setBusy(button, false);
   }
 }
 
@@ -10488,7 +10558,7 @@ async function openManualStockInputModal(event) {
     const button = form.querySelector('[type="submit"]');
     setBusy(button, true, "Menyimpan...");
     try {
-      const result = await callApi("receiveStock", { menuId: menu.id, qty: Number(data.qty), note: data.note || "Input manual oleh Admin/SPV", businessDate });
+      const result = await callApi("receiveManualStock", { menuId: menu.id, qty: Number(data.qty), note: data.note || "Input manual oleh Admin/SPV", businessDate });
       close();
       if (result.scheduledForFuture) {
         toast(`Stok ${result.menuName} sebanyak ${integer(result.qty)} unit berhasil dijadwalkan untuk ${formatDate(dateFromKey(businessDate), { day: "numeric", month: "long", year: "numeric" })}. Stok tersedia saat tanggal tersebut dimulai.`, "success");
@@ -10675,7 +10745,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.8", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.10", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
