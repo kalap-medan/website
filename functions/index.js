@@ -222,7 +222,11 @@ const processManualReceiveStock = async (actorUidInput, payloadInput) => {
 
       const requestRows = requestRowsSnap.docs.map(docSnap => ({ id: docSnap.id, ref: docSnap.ref, ...docSnap.data() }));
       const requestById = new Map(requestRows.map(row => [row.id, row]));
-      const requestBranch = row => String(row.branchId || currentMenuBranchId || "cabang-1").trim();
+      // Dokumen pengajuan/pengunci lama yang belum memiliki branchId selalu
+      // mengikuti cabang default sistem (cabang-1), bukan cabang menu yang
+      // kebetulan sedang diproses. Ini konsisten dengan migrasi dan pembacaan
+      // data legacy pada alur pengajuan stok lainnya.
+      const requestBranch = row => String(row.branchId || "cabang-1").trim();
       const requestDate = row => String(row.businessDate || timestampToJakartaDateKey(row.createdAt));
       const activeStatuses = new Set(["pending", "revised"]);
       const sameBranchRows = requestRows.filter(row => requestBranch(row) === branchId);
@@ -237,7 +241,7 @@ const processManualReceiveStock = async (actorUidInput, payloadInput) => {
       let lockRequestId = "";
       if (lockSnap.exists) {
         const lockData = lockSnap.data() || {};
-        const lockBranchId = String(lockData.branchId || currentMenuBranchId || "cabang-1").trim();
+        const lockBranchId = String(lockData.branchId || "cabang-1").trim();
         if (lockBranchId !== branchId) {
           throw new HttpsError("permission-denied", "Pengunci menu terdaftar pada cabang lain. Tidak ada perubahan yang dilakukan.", { phase: "memvalidasi pengunci cabang" });
         }
@@ -933,6 +937,228 @@ exports.receiveStockHttp = onRequest(
       });
 
       return res.status(httpStatus).json({
+        error: { status: code, message, details }
+      });
+    }
+  }
+);
+
+
+// Endpoint khusus input stok manual. Sengaja dipisahkan dari receiveStockHttp
+// agar operasi manual tidak pernah masuk ke jalur penerimaan pengajuan yang
+// mewajibkan requestId. Keamanan tetap ditegakkan oleh processManualReceiveStock
+// melalui verifikasi akun aktif, role, penugasan cabang, menu, closing, request,
+// lock, saldo, dan ledger di server.
+exports.receiveManualStockHttp = onRequest(
+  {
+    ...receiveStockFunctionOptions,
+    cors: true,
+    invoker: "public"
+  },
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    if (req.method === "GET") {
+      return res.status(200).json({
+        ok: true,
+        function: "receiveManualStockHttp",
+        region: "asia-southeast2"
+      });
+    }
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        error: { status: "invalid-argument", message: "Metode HTTP tidak didukung." }
+      });
+    }
+
+    try {
+      const authorization = String(req.get("authorization") || "");
+      const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
+      if (!tokenMatch) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak ditemukan. Silakan login kembali.");
+      }
+
+      let decodedToken;
+      try {
+        decodedToken = await auth.verifyIdToken(tokenMatch[1]);
+      } catch (_) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak valid atau sudah berakhir. Silakan login kembali.");
+      }
+
+      const requestBody = req.body && typeof req.body === "object" ? req.body : {};
+      const payload = requestBody.data && typeof requestBody.data === "object"
+        ? requestBody.data
+        : requestBody;
+
+      // Tidak meneruskan payload ke processReceiveStock. Fungsi manual dipanggil
+      // langsung dan tidak membutuhkan requestId karena ini bukan persetujuan request.
+      const result = await processManualReceiveStock(decodedToken.uid, payload);
+      return res.status(200).json({ data: result });
+    } catch (error) {
+      const code = error instanceof HttpsError ? error.code : "internal";
+      const statusByCode = {
+        "invalid-argument": 400,
+        "unauthenticated": 401,
+        "permission-denied": 403,
+        "not-found": 404,
+        "already-exists": 409,
+        "failed-precondition": 409,
+        "aborted": 409,
+        "resource-exhausted": 429,
+        "unavailable": 503,
+        "deadline-exceeded": 504,
+        "internal": 500
+      };
+      const httpStatus = statusByCode[code] || 500;
+      const message = error instanceof HttpsError
+        ? error.message
+        : "Input stok manual gagal diproses oleh server.";
+      const details = error instanceof HttpsError && error.details
+        ? error.details
+        : null;
+
+      console.error("HTTP receiveManualStockHttp gagal.", {
+        code,
+        message,
+        details,
+        stack: error?.stack || null
+      });
+
+      return res.status(httpStatus).json({
+        error: { status: code, message, details }
+      });
+    }
+  }
+);
+
+
+// Endpoint pengajuan cetak stiker Mitra. Penyimpanan dilakukan melalui Admin SDK
+// setelah server memverifikasi akun, kepemilikan menu, status menu, dan jumlah.
+// Ini menghindari kegagalan tulis klien akibat variasi field menu lama di Rules.
+exports.createPartnerStickerRequestHttp = onRequest(
+  {
+    ...receiveStockFunctionOptions,
+    cors: true,
+    invoker: "public"
+  },
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    if (req.method === "GET") {
+      return res.status(200).json({
+        ok: true,
+        function: "createPartnerStickerRequestHttp",
+        region: "asia-southeast2"
+      });
+    }
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        error: { status: "invalid-argument", message: "Metode HTTP tidak didukung." }
+      });
+    }
+
+    let phase = "memverifikasi sesi Mitra";
+    try {
+      const authorization = String(req.get("authorization") || "");
+      const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
+      if (!tokenMatch) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak ditemukan. Silakan login kembali.", { phase });
+      }
+
+      let decodedToken;
+      try {
+        decodedToken = await auth.verifyIdToken(tokenMatch[1]);
+      } catch (_) {
+        throw new HttpsError("unauthenticated", "Sesi login tidak valid atau sudah berakhir. Silakan login kembali.", { phase });
+      }
+
+      const requestBody = req.body && typeof req.body === "object" ? req.body : {};
+      const payload = requestBody.data && typeof requestBody.data === "object"
+        ? requestBody.data
+        : requestBody;
+      const menuId = String(payload.menuId || "").trim();
+      const copies = Number(payload.copies);
+      if (!menuId || !Number.isSafeInteger(copies) || copies < 1 || copies > 500) {
+        throw new HttpsError("invalid-argument", "Pilih menu dan masukkan jumlah stiker antara 1 sampai 500.", { phase: "memvalidasi menu dan jumlah stiker" });
+      }
+
+      phase = "memverifikasi profil Mitra";
+      const actorRef = db.collection("users").doc(decodedToken.uid);
+      const actorSnap = await actorRef.get();
+      const actor = actorSnap.exists ? actorSnap.data() : null;
+      const partnerId = String(actor?.partnerId || "").trim();
+      if (!actor || actor.active !== true || actor.role !== "partner" || !partnerId) {
+        throw new HttpsError("permission-denied", "Akun Mitra tidak aktif atau profil belum terhubung dengan data Mitra yang valid.", { phase });
+      }
+
+      phase = "memverifikasi kepemilikan menu";
+      const menuRef = db.collection("menus").doc(menuId);
+      const menuSnap = await menuRef.get();
+      if (!menuSnap.exists) {
+        throw new HttpsError("not-found", "Menu yang dipilih tidak ditemukan.", { phase });
+      }
+      const menu = menuSnap.data() || {};
+      if (String(menu.partnerId || "") !== partnerId) {
+        throw new HttpsError("permission-denied", "Menu tersebut bukan milik akun Mitra Anda. Pengajuan stiker dibatalkan.", { phase });
+      }
+      if (menu.active === false || menu.deleted === true) {
+        throw new HttpsError("failed-precondition", "Menu tidak aktif dan tidak dapat diajukan untuk cetak stiker.", { phase });
+      }
+
+      const menuName = String(menu.name || "").trim();
+      const price = Number(menu.price ?? 0);
+      if (!menuName || !Number.isSafeInteger(price) || price < 0) {
+        throw new HttpsError("failed-precondition", "Data nama atau harga menu tidak valid. Hubungi Admin.", { phase: "memvalidasi data menu" });
+      }
+
+      phase = "menyimpan pengajuan cetak stiker";
+      const { FieldValue } = require("firebase-admin/firestore");
+      const requestRef = db.collection("labelPrintRequests").doc();
+      const partnerName = String(actor.partnerName || actor.displayName || "Mitra");
+      const requestedByName = String(actor.displayName || actor.email || "Mitra");
+      await requestRef.create({
+        branchId: String(menu.branchId || "cabang-1").trim(),
+        partnerId,
+        partnerName,
+        requestedBy: decodedToken.uid,
+        requestedByName,
+        menuId,
+        menuName,
+        price,
+        barcode: String(menu.barcode ?? ""),
+        copies,
+        status: "pending",
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+
+      return res.status(200).json({
+        data: { requestId: requestRef.id, menuName, copies, status: "pending" }
+      });
+    } catch (error) {
+      const code = error instanceof HttpsError ? error.code : "internal";
+      const statusByCode = {
+        "invalid-argument": 400,
+        "unauthenticated": 401,
+        "permission-denied": 403,
+        "not-found": 404,
+        "already-exists": 409,
+        "failed-precondition": 409,
+        "resource-exhausted": 429,
+        "unavailable": 503,
+        "deadline-exceeded": 504,
+        "internal": 500
+      };
+      const message = error instanceof HttpsError
+        ? error.message
+        : "Pengajuan cetak stiker gagal disimpan oleh server.";
+      const details = error instanceof HttpsError && error.details
+        ? error.details
+        : { phase };
+      console.error("HTTP createPartnerStickerRequestHttp gagal.", {
+        code, message, details, stack: error?.stack || null
+      });
+      return res.status(statusByCode[code] || 500).json({
         error: { status: code, message, details }
       });
     }
