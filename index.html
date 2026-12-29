@@ -2662,6 +2662,227 @@ async function callApi(name, payload = {}) {
   const actorUid = currentUser?.uid;
   const actorName = profile?.displayName || profile?.email || "Pengguna";
 
+  if (name === "createSale") {
+    requireRole("superadmin", "spv", "cashier");
+    const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
+    if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
+    const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
+    if (paymentMethod === "kalap_operational" && !operationalNote) throw new Error("Catatan penggunaan operasional wajib diisi.");
+    if (!Array.isArray(payload.items) || payload.items.length < 1) throw new Error("Keranjang transaksi tidak valid.");
+    const quantities = new Map();
+    for (const item of payload.items) {
+      const menuId = String(item.menuId || "");
+      const qty = Number(item.qty);
+      if (!menuId || !Number.isInteger(qty) || qty < 1 || qty > 1000) throw new Error("Jumlah menu tidak valid.");
+      quantities.set(menuId, (quantities.get(menuId) || 0) + qty);
+    }
+    const menuIds = [...quantities.keys()];
+    const menuRefs = menuIds.map(id => doc(db, "menus", id));
+    const saleRef = doc(collection(db, "transactions"));
+    const cashflowRef = doc(collection(db, "cashflows"));
+    const movementRefs = menuIds.map(() => doc(collection(db, "stockMovements")));
+    const code = transactionCode();
+    const businessDate = jakartaDateKey(new Date());
+    const closingRef = doc(db, "dailyClosings", businessDate);
+    const result = await runTransaction(db, async tx => {
+      const closingSnap = await tx.get(closingRef);
+      if (closingSnap.exists() && ["closing", "closed", "reopening"].includes(closingSnap.data().status)) {
+        throw new Error("Closing harian sedang diproses atau sudah selesai. Transaksi baru tidak dapat dibuat untuk tanggal ini.");
+      }
+      const snaps = await Promise.all(menuRefs.map(ref => tx.get(ref)));
+      const prepared = [];
+      let total = 0;
+      for (let i = 0; i < snaps.length; i += 1) {
+        const snap = snaps[i];
+        if (!snap.exists()) throw new Error("Salah satu menu tidak ditemukan.");
+        const menuId = menuIds[i];
+        const menu = snap.data();
+        const qty = quantities.get(menuId);
+        if (menu.active === false) throw new Error(`Menu ${menu.name} sedang nonaktif.`);
+        const stockBefore = menuStockForDate(menu, businessDate, false);
+        if (stockBefore < qty) throw new Error(`Stok ${menu.name} tidak cukup. Tersedia ${stockBefore}.`);
+        const price = Number(menu.price || 0);
+        const subtotal = price * qty;
+        if (!Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(subtotal)) throw new Error(`Harga menu ${menu.name} tidak valid.`);
+        total += subtotal;
+        prepared.push({ menuId, ref: menuRefs[i], movementRef: movementRefs[i], name: menu.name,
+          partnerId: menu.partnerId || null, partnerName: menu.partnerName || "—",
+          isPartnerStockMenu: isPartnerStockMenu(menu), price, qty,
+          subtotal, stockBefore, stockAfter: stockBefore - qty });
+      }
+      if (!Number.isSafeInteger(total) || total < 1) throw new Error("Total transaksi tidak valid.");
+      const amountReceived = paymentMethod === "cash" ? Number(payload.amountReceived) : null;
+      if (paymentMethod === "cash" && (!Number.isSafeInteger(amountReceived) || amountReceived < total)) throw new Error("Nominal uang tunai yang diterima harus sama dengan atau lebih besar dari total belanja.");
+      const changeAmount = paymentMethod === "cash" ? amountReceived - total : 0;
+      const createdAt = serverTimestamp();
+      const storedItems = prepared.map(item => ({
+        menuId: item.menuId, name: item.name, partnerId: item.partnerId, partnerName: item.partnerName,
+        price: item.price, qty: item.qty, subtotal: item.subtotal,
+        stockBefore: item.stockBefore, stockAfter: item.stockAfter, movementId: item.movementRef.id
+      }));
+      const isKalapOperational = paymentMethod === "kalap_operational";
+      const groups = new Map();
+      for (const item of prepared) {
+        if (!item.partnerId) continue;
+        if (!groups.has(item.partnerId)) groups.set(item.partnerId, { total: 0, qty: 0, items: [], partnerName: item.partnerName, ref: doc(collection(db, "partnerSales")) });
+        const group = groups.get(item.partnerId);
+        group.total += item.subtotal; group.qty += item.qty;
+        group.items.push({ menuId: item.menuId, name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal });
+      }
+      const estimatedWrites = 2 + (prepared.length * 2) + groups.size;
+      if (estimatedWrites > 500) throw new Error("Jumlah jenis menu melebihi kapasitas satu transaksi aman di Firestore. Kurangi jumlah jenis menu agar transaksi dapat diproses tanpa terpotong.");
+      const partnerSaleIds = [...groups.values()].map(group => group.ref.id);
+      setBranchTransaction(tx, saleRef, { transactionCode: code, items: storedItems,
+        movementIds: movementRefs.map(ref => ref.id), cashflowId: cashflowRef.id, partnerSaleIds,
+        total, paymentMethod, payerType: isKalapOperational ? "kalap" : "customer",
+        isOperationalSale: isKalapOperational, operationalNote: isKalapOperational ? operationalNote : null, businessDate,
+        amountReceived, changeAmount,
+        cashierUid: actorUid, cashierName: actorName, createdAt, status: "completed" });
+      for (const item of prepared) {
+        tx.update(item.ref, { stock: item.stockAfter, ...(item.isPartnerStockMenu ? { stockBusinessDate: businessDate } : {}), updatedAt: createdAt, lastMovementId: item.movementRef.id });
+        setBranchTransaction(tx, item.movementRef, { type: "sale", qty: item.qty, businessDate, menuId: item.menuId, menuName: item.name,
+          partnerId: item.partnerId, partnerName: item.partnerName, stockBefore: item.stockBefore,
+          stockAfter: item.stockAfter, transactionId: saleRef.id, transactionCode: code,
+          actorUid, actorName, createdAt });
+      }
+      for (const [partnerId, group] of groups.entries()) {
+        const grossTotal = group.total;
+        const kalapShare = Math.round(grossTotal * PARTNER_KALAP_SHARE_RATE);
+        const netTotal = grossTotal - kalapShare;
+        setBranchTransaction(tx, group.ref, { partnerId, partnerName: group.partnerName, transactionId: saleRef.id,
+          transactionCode: code, total: grossTotal, grossTotal, kalapShare, netTotal,
+          commissionRate: PARTNER_KALAP_SHARE_RATE, qty: group.qty, items: group.items,
+          paymentMethod, businessDate, createdAt, status: "recorded" });
+      }
+      setBranchTransaction(tx, cashflowRef, {
+        type: isKalapOperational ? "expense" : "income",
+        amount: total,
+        category: isKalapOperational ? "Operasional" : "Penjualan",
+        note: isKalapOperational ? `Operasional: ${operationalNote} · Penjualan ${code}` : `Penjualan ${code}`,
+        source: isKalapOperational ? "operational_sale" : "sale",
+        transactionId: saleRef.id, transactionCode: code, status: "posted",
+        createdAt, createdBy: actorUid, createdByName: actorName
+      });
+      return { transactionId: saleRef.id, transactionCode: code, total, paymentMethod,
+        payerType: isKalapOperational ? "kalap" : "customer", operationalNote: isKalapOperational ? operationalNote : null, amountReceived, changeAmount,
+        cashierName: actorName, createdAt: new Date(),
+        items: prepared.map(item => ({ name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal })) };
+    });
+    return result;
+  }
+
+  if (name === "cancelSale") {
+    requireRole("superadmin", "spv", "cashier");
+    const transactionId = String(payload.transactionId || "");
+    if (!transactionId) throw new Error("Transaksi tidak valid.");
+    const saleRef = doc(db, "transactions", transactionId);
+    const firstSaleSnap = await getDoc(saleRef);
+    if (!firstSaleSnap.exists()) throw new Error("Transaksi tidak ditemukan.");
+    const firstSale = firstSaleSnap.data();
+    if (firstSale.status !== "completed") throw new Error("Transaksi ini sudah dibatalkan atau tidak dapat dibatalkan.");
+    if (profile.role === "cashier" && firstSale.cashierUid !== actorUid) throw new Error("Kasir hanya dapat membatalkan transaksi miliknya sendiri.");
+
+    const hasCashflowLink = typeof firstSale.cashflowId === "string" && firstSale.cashflowId.length > 0;
+    const hasPartnerSaleLinks = Array.isArray(firstSale.partnerSaleIds);
+    if ((!hasCashflowLink || !hasPartnerSaleLinks) && !["superadmin", "spv"].includes(profile.role)) {
+      throw new Error("Transaksi versi lama perlu dibatalkan oleh Admin/SPV agar stok, arus kas, dan penjualan mitra tetap konsisten.");
+    }
+
+    const menuItems = Array.isArray(firstSale.items) ? firstSale.items : [];
+    if (!menuItems.length) throw new Error("Rincian item transaksi tidak valid.");
+    const businessDate = String(firstSale.businessDate || dayKeyFromTimestamp(firstSale.createdAt) || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) throw new Error("Tanggal transaksi tidak valid. Hubungi Admin untuk pemeriksaan manual.");
+
+    const menuRefs = menuItems.map(item => doc(db, "menus", String(item.menuId || "")));
+    const archiveRefs = menuItems.map(item => doc(db, "menuArchives", String(item.menuId || "")));
+    const movementRefs = menuItems.map(() => doc(collection(db, "stockMovements")));
+    const cashflowRefs = hasCashflowLink ? [doc(db, "cashflows", firstSale.cashflowId)] : [];
+    const partnerSaleRefs = hasPartnerSaleLinks
+      ? firstSale.partnerSaleIds.map(id => doc(db, "partnerSales", String(id)))
+      : [];
+
+    // Transaksi lama sebelum v1.8 belum menyimpan referensi langsung. Cari tautannya
+    // dengan ID transaksi; fallback ini hanya dijalankan oleh Admin/SPV.
+    if (!cashflowRefs.length && ["superadmin", "spv"].includes(profile.role)) {
+      const legacyCashflows = await getDocs(branchQuery("cashflows", where("transactionId", "==", transactionId)));
+      cashflowRefs.push(...legacyCashflows.docs.map(row => doc(db, "cashflows", row.id)));
+    }
+    if (!hasPartnerSaleLinks && ["superadmin", "spv"].includes(profile.role)) {
+      const legacyPartnerSales = await getDocs(branchQuery("partnerSales", where("transactionId", "==", transactionId)));
+      partnerSaleRefs.push(...legacyPartnerSales.docs.map(row => doc(db, "partnerSales", row.id)));
+    }
+    const estimatedCancelWrites = 1 + (menuItems.length * 2) + cashflowRefs.length + partnerSaleRefs.length;
+    if (estimatedCancelWrites > 500) throw new Error("Rincian transaksi melebihi kapasitas aman pembatalan Firestore. Hubungi Admin untuk penanganan transaksi ini.");
+
+    const closingRef = doc(db, "dailyClosings", businessDate);
+    const stockBusinessDate = jakartaDateKey(new Date());
+    const stockClosingRef = doc(db, "dailyClosings", stockBusinessDate);
+    return await runTransaction(db, async tx => {
+      const saleSnap = await tx.get(saleRef);
+      const closingSnap = await tx.get(closingRef);
+      const stockClosingSnap = stockBusinessDate === businessDate ? closingSnap : await tx.get(stockClosingRef);
+      if (!saleSnap.exists() || saleSnap.data().status !== "completed") throw new Error("Transaksi sudah diproses oleh pengguna lain. Stok tidak ditambahkan dua kali.");
+      const sale = saleSnap.data();
+      if (profile.role === "cashier" && sale.cashierUid !== actorUid) throw new Error("Kasir hanya dapat membatalkan transaksi miliknya sendiri.");
+      if ((closingSnap.exists() && ["closing", "closed", "reopening"].includes(closingSnap.data().status))
+        || (stockClosingSnap.exists() && ["closing", "closed", "reopening"].includes(stockClosingSnap.data().status))) {
+        throw new Error("Tanggal transaksi atau hari berjalan sudah masuk proses/selesai closing. Transaksi tidak dapat dibatalkan.");
+      }
+
+      const refsToRead = [...menuRefs, ...archiveRefs, ...cashflowRefs, ...partnerSaleRefs];
+      const reads = await Promise.all(refsToRead.map(ref => tx.get(ref)));
+      let cursor = 0;
+      const liveMenuSnaps = reads.slice(cursor, cursor += menuRefs.length);
+      const archiveMenuSnaps = reads.slice(cursor, cursor += archiveRefs.length);
+      const menuSnaps = liveMenuSnaps.map((snap, index) => snap.exists() ? snap : archiveMenuSnaps[index]);
+      const menuWriteRefs = liveMenuSnaps.map((snap, index) => snap.exists() ? menuRefs[index] : archiveRefs[index]);
+      const cashflowSnaps = reads.slice(cursor, cursor += cashflowRefs.length);
+      const partnerSnaps = reads.slice(cursor, cursor + partnerSaleRefs.length);
+      const createdAt = serverTimestamp();
+      const cancelMovementIds = [];
+
+      for (let i = 0; i < menuItems.length; i += 1) {
+        const menuItem = menuItems[i], menuSnap = menuSnaps[i];
+        if (!menuSnap.exists()) throw new Error(`Menu ${menuItem.name || "transaksi"} tidak ditemukan. Hubungi Admin untuk pemeriksaan manual.`);
+        const menu = menuSnap.data();
+        const isLiveMenu = liveMenuSnaps[i].exists();
+        const qty = Number(menuItem.qty);
+        if (!Number.isInteger(qty) || qty < 1) throw new Error("Jumlah item pada transaksi tidak valid.");
+        const stockBefore = isLiveMenu && isPartnerStockMenu(menu)
+          ? menuStockForDate(menu, stockBusinessDate, false) : Number(menu.stock || 0);
+        const stockAfter = stockBefore + qty;
+        if (!Number.isSafeInteger(stockAfter)) throw new Error(`Stok ${menu.name} melebihi batas angka yang aman.`);
+        const movementRef = movementRefs[i];
+        cancelMovementIds.push(movementRef.id);
+        tx.update(menuWriteRefs[i], { stock: stockAfter, ...(isLiveMenu && isPartnerStockMenu(menu) ? { stockBusinessDate } : {}), updatedAt: createdAt, lastMovementId: movementRef.id });
+        setBranchTransaction(tx, movementRef, {
+          type: "sale_cancel", qty, businessDate: stockBusinessDate, menuId: menuItem.menuId, menuName: menu.name || menuItem.name || "Menu",
+          partnerId: menu.partnerId || menuItem.partnerId || null, partnerName: menu.partnerName || menuItem.partnerName || "—",
+          stockBefore, stockAfter, transactionId, transactionCode: sale.transactionCode || transactionId,
+          actorUid, actorName, note: "Pengembalian stok akibat pembatalan transaksi", createdAt
+        });
+      }
+
+      tx.update(saleRef, {
+        status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid,
+        cancelledByName: actorName, cancelBusinessDate: businessDate,
+        cancelReason: String(payload.reason || "Dibatalkan melalui riwayat transaksi."),
+        cancelMovementIds
+      });
+      cashflowRefs.forEach((ref, index) => {
+        if (cashflowSnaps[index]?.exists()) tx.update(ref, {
+          status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid, cancelledByName: actorName
+        });
+      });
+      partnerSaleRefs.forEach((ref, index) => {
+        if (partnerSnaps[index]?.exists()) tx.update(ref, {
+          status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid, cancelledByName: actorName
+        });
+      });
+      return { transactionId, transactionCode: sale.transactionCode || transactionId, restoredItems: menuItems.length };
+    });
+  }
+
   if (name === "receiveStock") {
     return callReceiveStockHttp(payload, "menghubungi server penerimaan stok");
   }
