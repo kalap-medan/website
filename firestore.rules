@@ -865,7 +865,7 @@ service cloud.firestore {
         || ((isPOSUser() && branchDataCanCreate(request.resource.data))
           && request.resource.data.source == 'operational_sale'
           && request.resource.data.type == 'expense'
-          && request.resource.data.category == 'Beban operasional - penjualan'
+          && request.resource.data.category in ['Beban operasional - penjualan', 'Operasional']
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.amount is int
           && request.resource.data.amount > 0
