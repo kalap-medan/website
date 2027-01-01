@@ -733,7 +733,31 @@ tbody tr:hover { background: color-mix(in srgb, var(--kalap-cream) 28%, #FFFFFF)
 .menu-tile .stock-mini { color: var(--muted); }
 .pos-searchbar { margin: 15px 0 12px; }
 .pos-searchbar input { min-height: 46px; border-color: color-mix(in srgb, var(--kalap-peach) 48%, #FFFFFF); }
+.camera-search-controls { display:flex; align-items:stretch; gap:8px; width:100%; min-width:0; }
+.camera-search-controls input { flex:1 1 auto; min-width:0; }
+.camera-scan-btn { width:46px; min-width:46px; min-height:46px; display:inline-flex; align-items:center; justify-content:center; padding:0; border:1px solid color-mix(in srgb, var(--kalap-peach) 55%, #FFFFFF); border-radius:11px; background:#fff; color:#b31f25; box-shadow:0 2px 8px rgba(60,30,20,.04); }
+.camera-scan-btn:hover:not(:disabled) { background:#fff6f4; border-color:#d96b62; }
+.camera-scan-btn:disabled { opacity:.45; cursor:not-allowed; }
+.camera-scan-btn svg { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.camera-scan-backdrop { position:fixed; inset:0; z-index:30000; display:grid; place-items:center; padding:18px; background:rgba(13,18,14,.72); backdrop-filter:blur(5px); }
+.camera-scan-modal { width:min(100%,520px); max-height:min(92vh,820px); overflow:auto; padding:18px; border:1px solid rgba(255,255,255,.18); border-radius:18px; background:#fff; box-shadow:0 24px 80px rgba(0,0,0,.34); }
+.camera-scan-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.camera-scan-head h2 { margin:0; color:#232a24; font:800 17px 'Plus Jakarta Sans',sans-serif; }
+.camera-scan-head p { margin:5px 0 0; color:#828d83; font-size:11px; line-height:1.5; }
+.camera-scan-close { width:34px; height:34px; flex:0 0 34px; border:0; border-radius:9px; background:#f1f3ef; color:#485149; font-size:21px; line-height:1; }
+.camera-scan-stage { width:100%; min-height:180px; overflow:hidden; border-radius:13px; background:#101512; }
+#kalap-camera-scan-reader { width:100%; min-height:180px; }
+#kalap-camera-scan-reader video { display:block; width:100% !important; max-height:55vh; object-fit:cover; border-radius:13px; }
+#kalap-camera-scan-reader canvas { max-width:100%; }
+.camera-scan-status { margin:11px 2px 0; color:#657064; font-size:11px; line-height:1.55; }
+.camera-scan-footer { display:flex; justify-content:flex-end; margin-top:14px; }
+.camera-scan-footer .btn { min-width:110px; }
 .pos-search-hint { color: var(--muted); font-size: 11px; }
+@media (max-width:520px) {
+  .camera-scan-backdrop { padding:10px; }
+  .camera-scan-modal { padding:14px; border-radius:15px; }
+  .camera-scan-btn { width:44px; min-width:44px; }
+}
 .pos-pagination { border-top-color: var(--line); }
 .pos-pagination button { border-color: var(--line); color: var(--kalap-red); border-radius: 10px; min-height: 37px; }
 .pos-pagination button:not(:disabled):hover { background: var(--kalap-cream); }
@@ -2334,8 +2358,8 @@ async function editDailyStockMovementAsSuperadmin(payload, actorUid, actorName) 
     const movementId = String(payload.movementId || "").trim();
     const nextQty = Number(payload.qty);
     const note = String(payload.note || "").trim().slice(0, 160);
-    if (!movementId || !Number.isInteger(nextQty) || nextQty < 1 || nextQty > 100000) {
-      throw new Error("Jumlah stok harus berupa bilangan bulat 1–100.000.");
+    if (!movementId || !Number.isInteger(nextQty) || nextQty < 0 || nextQty > 100000) {
+      throw new Error("Jumlah stok harus berupa bilangan bulat 0–100.000.");
     }
     const movementRef = doc(db, "stockMovements", movementId);
     const firstSnap = await getDoc(movementRef);
@@ -2379,7 +2403,7 @@ async function editDailyStockMovementAsSuperadmin(payload, actorUid, actorName) 
       const correctionMovementSnaps = await Promise.all(correctionMovementRefs.map(ref => tx.get(ref)));
 
       const oldStoredQty = Number(movement.editedQty ?? movement.qty ?? 0);
-      if (!Number.isSafeInteger(oldStoredQty) || oldStoredQty < 1) throw new Error("Jumlah batch tidak valid.");
+      if (!Number.isSafeInteger(oldStoredQty) || oldStoredQty < 0) throw new Error("Jumlah batch tidak valid.");
       const oldEffectiveQty = movement.editedAsNetTotal === true
         ? oldStoredQty : oldStoredQty + correctionChain.correctionDelta;
       const newStoredQty = nextQty;
@@ -2546,7 +2570,7 @@ async function deleteDailyStockMovementAsSuperadmin(movementId, actorUid, actorN
 
       const baseQty = Number(movement.editedQty ?? movement.qty ?? 0);
       const rawNetQty = movement.editedAsNetTotal === true ? baseQty : baseQty + correctionChain.correctionDelta;
-      if (!Number.isSafeInteger(baseQty) || baseQty < 1 || !Number.isSafeInteger(rawNetQty)) {
+      if (!Number.isSafeInteger(baseQty) || baseQty < 0 || !Number.isSafeInteger(rawNetQty)) {
         throw new Error("Jumlah bersih batch dan koreksinya tidak valid. Periksa riwayat stok sebelum melanjutkan.");
       }
       const qtyToRemove = Math.max(0, rawNetQty);
@@ -3263,7 +3287,7 @@ async function callApi(name, payload = {}) {
     const movementId = String(payload.movementId || "").trim();
     const nextQty = Number(payload.qty);
     const note = String(payload.note || "").trim().slice(0, 160);
-    if (!movementId || !Number.isInteger(nextQty) || nextQty < 1 || nextQty > 100000) throw new Error("Jumlah stok tidak valid.");
+    if (!movementId || !Number.isInteger(nextQty) || nextQty < 0 || nextQty > 100000) throw new Error("Jumlah stok tidak valid.");
     const movementRef = doc(db, "stockMovements", movementId);
     const adjustmentRef = doc(collection(db, "stockMovements"));
     const firstSnap = await getDoc(movementRef);
@@ -3313,7 +3337,7 @@ async function callApi(name, payload = {}) {
       if (isPartnerStockMenu(menu) && movementBusinessDate(movement) !== businessDate) {
         throw new Error("Batch stok dari hari sebelumnya tidak dapat diedit untuk saldo hari ini.");
       }
-      const oldQty = Number(movement.editedQty || movement.qty || 0);
+      const oldQty = Number(movement.editedQty ?? movement.qty ?? 0);
       const delta = nextQty - oldQty;
       const stockBefore = menuStockForDate(menu, businessDate, false);
       const stockAfter = stockBefore + delta;
@@ -3335,13 +3359,13 @@ async function callApi(name, payload = {}) {
         });
       }
       tx.update(movementRef, {
-        editedQty: nextQty, editedFromQty: Number(movement.editedQty || movement.qty || 0),
+        editedQty: nextQty, editedFromQty: Number(movement.editedQty ?? movement.qty ?? 0),
         editedAt: now, editedBy: actorUid, editedByName: actorName,
         editNote: note || "Jumlah batch stok diperbarui."
       });
       if (requestSnap?.exists()) {
         tx.update(requestRef, {
-          qty: nextQty, previousQty: Number(requestSnap.data().qty || oldQty), receivedQty: nextQty,
+          qty: nextQty, previousQty: Number(requestSnap.data().qty ?? oldQty), receivedQty: nextQty,
           editedAt: now, editedBy: actorUid, editedByName: actorName,
           editNote: note || "Jumlah batch stok diperbarui."
         });
@@ -3481,7 +3505,7 @@ async function callApi(name, payload = {}) {
         const baseEffectiveQty = Number(movement.editedQty ?? movement.qty ?? 0);
         const correctionDelta = correctionMovementSnaps.reduce((sum, item) => sum + Number(item.data.adjustmentDelta || 0), 0);
         const qtyToRemove = baseEffectiveQty + correctionDelta;
-        if (!Number.isSafeInteger(baseEffectiveQty) || baseEffectiveQty < 1 || !Number.isSafeInteger(qtyToRemove) || qtyToRemove < 1) {
+        if (!Number.isSafeInteger(baseEffectiveQty) || baseEffectiveQty < 0 || !Number.isSafeInteger(qtyToRemove) || qtyToRemove < 0) {
           throw new Error("Jumlah bersih batch dan koreksinya tidak valid. Periksa catatan stok sebelum mencoba lagi.");
         }
         const stockBefore = menuStockForDate(menu, businessDate, false);
@@ -3495,25 +3519,27 @@ async function callApi(name, payload = {}) {
         stockPhase = "membalik saldo dan membatalkan batch beserta rantai koreksi";
         const now = serverTimestamp();
         const hiddenFields = { hiddenFromDaily: true, hiddenAt: now, hiddenBy: actorUid, hiddenByName: actorName };
-        tx.update(menuRef, {
-          stock: stockAfter,
-          ...(isPartnerStockMenu(menu) ? { stockBusinessDate: businessDate } : {}),
-          updatedAt: now,
-          lastMovementId: reversalMovementRef.id
-        });
-        setBranchTransaction(tx, reversalMovementRef, {
-          type: "adjustment", qty: qtyToRemove, adjustmentDelta: -qtyToRemove,
-          changeType: "dikurang", businessDate,
-          menuId: movement.menuId, menuName: movement.menuName || menu.name || "Menu",
-          partnerId: movement.partnerId || menu.partnerId || null,
-          partnerName: movement.partnerName || menu.partnerName || "—",
-          stockBefore, stockAfter, source: "stock_daily_delete",
-          reversesMovementId: movementId,
-          relatedRequestId: movement.requestId || null,
-          correctionRequestIds: acceptedCorrections.map(item => item.id),
-          note: `Pembatalan batch stok ${integer(qtyToRemove)} unit setelah memperhitungkan ${acceptedCorrections.length} koreksi yang telah diterima.`,
-          actorUid, actorName, createdAt: now
-        });
+        if (qtyToRemove > 0) {
+          tx.update(menuRef, {
+            stock: stockAfter,
+            ...(isPartnerStockMenu(menu) ? { stockBusinessDate: businessDate } : {}),
+            updatedAt: now,
+            lastMovementId: reversalMovementRef.id
+          });
+          setBranchTransaction(tx, reversalMovementRef, {
+            type: "adjustment", qty: qtyToRemove, adjustmentDelta: -qtyToRemove,
+            changeType: "dikurang", businessDate,
+            menuId: movement.menuId, menuName: movement.menuName || menu.name || "Menu",
+            partnerId: movement.partnerId || menu.partnerId || null,
+            partnerName: movement.partnerName || menu.partnerName || "—",
+            stockBefore, stockAfter, source: "stock_daily_delete",
+            reversesMovementId: movementId,
+            relatedRequestId: movement.requestId || null,
+            correctionRequestIds: acceptedCorrections.map(item => item.id),
+            note: `Pembatalan batch stok ${integer(qtyToRemove)} unit setelah memperhitungkan ${acceptedCorrections.length} koreksi yang telah diterima.`,
+            actorUid, actorName, createdAt: now
+          });
+        }
         tx.update(movementRef, hiddenFields);
         // Movement koreksi/edit tetap utuh sebagai audit. Daftar operasional
         // menyembunyikannya berdasarkan status voided dan batch sumber yang hidden.
@@ -5094,6 +5120,8 @@ function subscribeManualStockMenuCatalog() {
     if (lookup) {
       lookup.disabled = false;
       lookup.placeholder = "Scan QR atau ketik nama menu...";
+      const cameraButton = $("#manual-stock-camera-scan");
+      if (cameraButton) cameraButton.disabled = false;
       $("#manual-stock-catalog-status")?.classList.add("hidden");
       if (document.activeElement === document.body) lookup.focus();
     }
@@ -6999,7 +7027,7 @@ function renderPosPage() {
     : "Lima transaksi terbaru hari ini · ketik untuk mencari riwayat lainnya";
   return `${pageHeading("POS Kasir", "", `<span class="status success">● Sistem siap</span>`)}
     <div class="pos-layout"><section class="panel">${panelHeader("Daftar menu", `${integer(availableMenus.length)} menu aktif`, `<span class="muted" style="font-size:10px">Klik menu untuk menambahkan</span>`)}
-      <div class="pos-searchbar"><input id="pos-menu-search" type="search" value="${escapeHtml(posSearchQuery)}" placeholder="Cari nama menu atau scan QR/barcode..." autocomplete="off" aria-label="Cari atau scan menu"></div>
+      <div class="pos-searchbar"><div class="camera-search-controls"><input id="pos-menu-search" type="search" value="${escapeHtml(posSearchQuery)}" placeholder="Cari nama menu atau scan QR/barcode..." autocomplete="off" aria-label="Cari atau scan menu"><button type="button" class="camera-scan-btn" id="pos-camera-scan" aria-label="Scan QR atau barcode dengan kamera" title="Scan dengan kamera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h3l1.5-2h7L17 7.5h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18V9A1.5 1.5 0 0 1 4 7.5Z"/><circle cx="12" cy="13" r="3.4"/><path d="M18 10h.01"/></svg></button></div></div>
       <div id="pos-menu-results"></div><div id="pos-menu-pagination" class="pos-pagination"></div>
     </section><aside class="panel cart-panel">${panelHeader("Pesanan", `${cartItems.length} jenis menu dalam keranjang`)}<div class="cart-items">${cartItems.length ? cartItems.map(item => `<div class="cart-item"><div><div class="cart-item-name">${escapeHtml(item.name)}</div><div class="cart-item-price">${money(item.price)} / item</div></div><div class="qty-control"><button data-cart-dec="${item.menuId}" aria-label="Kurangi">−</button><strong>${item.qty}</strong><button data-cart-inc="${item.menuId}" aria-label="Tambah">＋</button></div></div>`).join("") : `<div class="cart-empty">Keranjang masih kosong.<br>Pilih menu di sebelah kiri.</div>`}</div><div class="cart-total"><span>Total pembayaran</span><strong>${money(total)}</strong></div><button class="btn btn-primary" id="checkout-btn" ${cartItems.length ? "" : "disabled"}>Bayar</button><button class="btn btn-light" id="clear-cart-btn" ${cartItems.length ? "" : "disabled"}>Kosongkan keranjang</button></aside></div>
     <section class="panel" style="margin-top:15px">${panelHeader("Pencarian transaksi POS", transactionSubtitle)}<div class="table-toolbar"><input id="pos-transaction-search" type="search" value="${escapeHtml(posTransactionSearchQuery)}" placeholder="Cari nama menu, kode transaksi, nama mitra, atau kasir..." aria-label="Cari transaksi berdasarkan menu, kode transaksi, mitra, atau kasir"></div><div id="pos-transaction-results">${renderTransactionTable(transactionRows, true)}</div></section>`;
@@ -7030,6 +7058,168 @@ function drawPosMenuResults() {
   $$('[data-pos-page-number]', pageRoot).forEach(button => button.addEventListener("click", () => { posCurrentPage = Number(button.dataset.posPageNumber); drawPosMenuResults(); }));
 }
 
+let html5QrcodeLoadPromise = null;
+let activeMenuCameraScanner = null;
+
+function loadHtml5QrcodeScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = true;
+    script.crossOrigin = "anonymous";
+    const timeout = window.setTimeout(() => {
+      script.remove();
+      reject(new Error("Waktu pemuatan pemindai kamera habis."));
+    }, 15000);
+    script.onload = () => { window.clearTimeout(timeout); resolve(); };
+    script.onerror = () => { window.clearTimeout(timeout); script.remove(); reject(new Error("Pustaka pemindai tidak dapat dimuat.")); };
+    document.head.appendChild(script);
+  });
+}
+
+async function ensureHtml5QrcodeLoaded() {
+  if (window.Html5Qrcode) return window.Html5Qrcode;
+  if (!html5QrcodeLoadPromise) {
+    html5QrcodeLoadPromise = (async () => {
+      const sources = [
+        "https://unpkg.com/html5-qrcode@2.3.9/html5-qrcode.min.js",
+        "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.9/html5-qrcode.min.js"
+      ];
+      let lastError = null;
+      for (const src of sources) {
+        try {
+          await loadHtml5QrcodeScript(src);
+          if (window.Html5Qrcode) return window.Html5Qrcode;
+        } catch (error) { lastError = error; }
+      }
+      throw lastError || new Error("Pustaka pemindai kamera belum tersedia.");
+    })().catch(error => {
+      html5QrcodeLoadPromise = null;
+      throw error;
+    });
+  }
+  return html5QrcodeLoadPromise;
+}
+
+async function openMenuCameraScanner({ title = "Scan QR / barcode menu", onDetected } = {}) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return toast("Kamera tidak tersedia. Buka KALAP melalui HTTPS pada browser HP yang mendukung kamera.", "error");
+  }
+  if (activeMenuCameraScanner) return;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "camera-scan-backdrop";
+  backdrop.innerHTML = `<section class="camera-scan-modal" role="dialog" aria-modal="true" aria-labelledby="kalap-camera-scan-title"><div class="camera-scan-head"><div><h2 id="kalap-camera-scan-title">${escapeHtml(title)}</h2><p>Arahkan kamera belakang HP ke QR atau barcode menu KALAP.</p></div><button type="button" class="camera-scan-close" data-camera-scan-close aria-label="Tutup pemindai">×</button></div><div class="camera-scan-stage"><div id="kalap-camera-scan-reader"></div></div><p class="camera-scan-status" id="kalap-camera-scan-status" role="status" aria-live="polite">Menyiapkan kamera dan meminta izin akses...</p><div class="camera-scan-footer"><button type="button" class="btn btn-light" data-camera-scan-close>Tutup kamera</button></div></section>`;
+  document.body.appendChild(backdrop);
+
+  let scanner = null;
+  let finished = false;
+  let startPending = false;
+  let cleanupPromise = null;
+  const status = backdrop.querySelector("#kalap-camera-scan-status");
+  const stopAndClearScanner = async () => {
+    if (!scanner) return;
+    try { if (scanner.isScanning) await scanner.stop(); } catch (_) {}
+    try { scanner.clear(); } catch (_) {}
+  };
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      // If the permission prompt/start call is still pending, its finally block
+      // stops the stream after the browser resolves that request.
+      if (!startPending) await stopAndClearScanner();
+      backdrop.remove();
+      if (activeMenuCameraScanner?.backdrop === backdrop) activeMenuCameraScanner = null;
+    })();
+    return cleanupPromise;
+  };
+  const close = async () => {
+    if (finished) return;
+    finished = true;
+    await cleanup();
+  };
+  activeMenuCameraScanner = { backdrop, close };
+  backdrop.querySelectorAll("[data-camera-scan-close]").forEach(button => button.addEventListener("click", close));
+  backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
+
+  try {
+    const Html5Qrcode = await ensureHtml5QrcodeLoaded();
+    if (finished) return;
+    const supported = window.Html5QrcodeSupportedFormats || {};
+    const formatsToSupport = ["QR_CODE", "EAN_13", "EAN_8", "CODE_128", "CODE_39", "UPC_A", "UPC_E", "ITF"]
+      .map(format => supported[format]).filter(value => Number.isInteger(value));
+    scanner = new Html5Qrcode("kalap-camera-scan-reader", {
+      verbose: false,
+      ...(formatsToSupport.length ? { formatsToSupport } : {})
+    });
+    const onDecode = async decodedText => {
+      if (finished) return;
+      const code = String(decodedText || "").trim();
+      if (!code) return;
+      finished = true;
+      if (status) status.textContent = "Kode berhasil dibaca. Mengembalikan hasil ke kolom pencarian...";
+      await cleanup();
+      if (typeof onDetected === "function") onDetected(code);
+    };
+    const scanConfig = {
+      fps: 10,
+      qrbox: (viewfinderWidth, viewfinderHeight) => ({
+        width: Math.max(120, Math.floor(Math.min(viewfinderWidth - 20, 320))),
+        height: Math.max(100, Math.floor(Math.min(viewfinderHeight - 20, 220)))
+      }),
+      disableFlip: false
+    };
+    if (status) status.textContent = "Izinkan akses kamera, lalu arahkan ke kode menu.";
+    startPending = true;
+    try {
+      try {
+        await scanner.start({ facingMode: "environment" }, scanConfig, onDecode, () => {});
+      } catch (firstError) {
+        if (finished) return;
+        const cameras = await Html5Qrcode.getCameras();
+        const rearCamera = cameras.find(camera => /back|rear|environment|belakang/i.test(camera.label || ""));
+        const selectedCamera = rearCamera || cameras[0];
+        if (!selectedCamera?.id) throw firstError;
+        if (finished) return;
+        await scanner.start(selectedCamera.id, scanConfig, onDecode, () => {});
+      }
+      if (finished) await cleanup();
+      else if (status) status.textContent = "Kamera aktif. Posisikan QR/barcode di dalam area pemindai.";
+    } finally {
+      startPending = false;
+      if (finished) await stopAndClearScanner();
+    }
+  } catch (error) {
+    if (finished) return;
+    console.error("Pemindai kamera KALAP gagal:", error);
+    if (status) status.textContent = /permission|notallowed|denied/i.test(String(error?.name || error?.message || ""))
+      ? "Izin kamera ditolak. Izinkan akses kamera untuk situs KALAP, lalu coba kembali."
+      : "Kamera tidak dapat dibuka. Pastikan izin kamera aktif dan koneksi internet tersedia untuk memuat pemindai.";
+  }
+}
+
+function handlePosMenuSearchEnter(input) {
+  const value = input.value.trim().toLowerCase();
+  if (!value) return;
+  const active = store.menus.filter(menu => menu.active !== false && menu.deleted !== true);
+  const exact = active.find(menu => [menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(code => String(code || "").toLowerCase() === value));
+  const matches = exact ? [exact] : filteredPosMenus();
+  if (matches.length === 1) {
+    const menu = matches[0];
+    posSearchQuery = "";
+    if (menuStockForDate(menu) < 1) {
+      input.value = ""; posCurrentPage = 1; drawPosMenuResults(); input.focus();
+      toast(`STOK HABIS · ${menu.name}`, "error");
+    } else addToCart(menu.id, true);
+  } else if (matches.length > 1) {
+    toast("Ditemukan beberapa menu. Pilih menu yang sesuai dari daftar.");
+    drawPosMenuResults();
+  } else {
+    posSearchQuery = ""; input.value = ""; posCurrentPage = 1; drawPosMenuResults(); input.focus();
+    toast("Barcode atau nama menu tidak ditemukan.", "error");
+  }
+}
+
 function initPosMenuSearch() {
   const input = $("#pos-menu-search");
   if (!input) return;
@@ -7039,26 +7229,16 @@ function initPosMenuSearch() {
   input.addEventListener("keydown", event => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    const value = input.value.trim().toLowerCase();
-    if (!value) return;
-    const active = store.menus.filter(menu => menu.active !== false && menu.deleted !== true);
-    const exact = active.find(menu => [menuBarcode(menu), menuQrPayload(menu), menu.barcode].some(code => String(code || "").toLowerCase() === value));
-    const matches = exact ? [exact] : filteredPosMenus();
-    if (matches.length === 1) {
-      const menu = matches[0];
-      posSearchQuery = "";
-      if (menuStockForDate(menu) < 1) {
-        input.value = ""; posCurrentPage = 1; drawPosMenuResults(); input.focus();
-        toast(`STOK HABIS · ${menu.name}`, "error");
-      } else addToCart(menu.id, true);
-    } else if (matches.length > 1) {
-      toast("Ditemukan beberapa menu. Pilih menu yang sesuai dari daftar.");
-      drawPosMenuResults();
-    } else {
-      posSearchQuery = ""; input.value = ""; posCurrentPage = 1; drawPosMenuResults(); input.focus();
-      toast("Barcode atau nama menu tidak ditemukan.", "error");
-    }
+    handlePosMenuSearchEnter(input);
   });
+  $("#pos-camera-scan")?.addEventListener("click", () => openMenuCameraScanner({
+    title: "Scan menu untuk POS Kasir",
+    onDetected: code => {
+      input.value = code;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      handlePosMenuSearchEnter(input);
+    }
+  }));
 }
 
 function reconcileCart() {
@@ -7145,7 +7325,7 @@ function renderPartnersPage() {
         const approvedToday = store.partnerManagementTodayMovements
           .filter(movement => movement.partnerId === partner.id && movement.type === "in"
             && movement.source === "partner_request" && movement.voided !== true && movement.hiddenFromDaily !== true)
-          .reduce((sum, movement) => sum + Number(movement.editedQty || movement.qty || 0), 0);
+          .reduce((sum, movement) => sum + effectiveMovementQty(movement), 0);
         return `<article class="product-card"><h3>${escapeHtml(partner.name)}</h3><div class="product-meta">${integer(store.menus.filter(menu=>menu.partnerId===partner.id && menu.deleted!==true).length)} menu · Bergabung ${formatDate(partner.createdAt)}</div><div class="transfer-bank">${escapeHtml(partner.bankName||"Bank belum diisi")} · ${escapeHtml(partner.accountNumber||"—")}<br>${escapeHtml(partner.accountHolder||"")}</div><div class="product-quantity">${integer(approvedToday)}</div><div class="product-meta">Stok disetujui hari ini · <span class="status ${partner.active===false?"inactive":"success"}">${partner.active===false?"Nonaktif":"Aktif"}</span></div><div class="account-actions" style="margin-top:10px"><button type="button" class="action-link" data-edit-partner="${partner.id}">Edit rekening</button><button type="button" class="action-link danger" data-delete-partner="${partner.id}">Hapus mitra</button></div></article>`;
       }).join("") : `<div class="table-empty">Tidak ada mitra yang cocok dengan pencarian.</div>`}</div>
       <div class="pagination-row"><span class="helper-text">Halaman ${partnerListCurrentPage} dari ${pages}</span><div class="page-buttons"><button type="button" data-partner-list-page="prev" ${partnerListCurrentPage<=1?"disabled":""} aria-label="Sebelumnya" title="Sebelumnya">‹</button><button type="button" data-partner-list-page="next" ${partnerListCurrentPage>=pages?"disabled":""} aria-label="Berikutnya" title="Berikutnya">›</button></div></div>
@@ -7603,13 +7783,14 @@ function renderDailyStockLedger() {
   // Edit batch adalah revisi jumlah akhir, bukan stok masuk tambahan kedua kali.
   // Movement edit ditampilkan di tabel sebagai jejak, tetapi tidak dijumlahkan ulang.
   const operationalRows = allRows.filter(row => row.source !== "stock_daily_edit");
-  const incomingQty = operationalRows.reduce((sum, row) => sum + (row.type === "in" ? Number(row.editedQty || row.qty || 0) : Math.max(0, Number(row.adjustmentDelta || 0))), 0);
+  const incomingQty = operationalRows.reduce((sum, row) => sum + (row.type === "in" ? effectiveMovementQty(row) : Math.max(0, Number(row.adjustmentDelta || 0))), 0);
   const reducedQty = operationalRows.reduce((sum, row) => sum + (row.type === "adjustment" && Number(row.adjustmentDelta || 0) < 0 ? Math.abs(Number(row.adjustmentDelta)) : 0), 0);
   const rows = visible.map(row => {
     const adjustment = row.type === "adjustment";
     const delta = Number(row.adjustmentDelta || (adjustment ? 0 : row.qty || 0));
-    const amount = adjustment ? `${delta > 0 ? "+" : "−"}${integer(Math.abs(delta))} unit` : `+${integer(row.editedQty || row.qty)} unit`;
-    const amountClass = amount.startsWith("+") ? "stock-amount-positive" : "stock-amount-negative";
+    const effectiveBatchQty = effectiveMovementQty(row);
+    const amount = adjustment ? `${delta > 0 ? "+" : "−"}${integer(Math.abs(delta))} unit` : `${effectiveBatchQty > 0 ? "+" : ""}${integer(effectiveBatchQty)} unit`;
+    const amountClass = adjustment ? (delta > 0 ? "stock-amount-positive" : "stock-amount-negative") : (effectiveBatchQty > 0 ? "stock-amount-positive" : "");
     const kind = adjustment ? (delta > 0 ? "Koreksi · Ditambah" : "Koreksi · Dikurangi") : "Stok disetujui";
     const source = row.source === "partner_request" ? "Pengajuan mitra · diterima"
       : row.source === "partner_stock_adjustment" ? "Koreksi pengajuan mitra"
@@ -7648,7 +7829,7 @@ function renderDailyStockLedger() {
       : isFutureSchedule ? `<span class="muted">Terjadwal</span>`
       : hasPendingCorrection ? `<span class="muted">Koreksi menunggu keputusan</span>`
       : adjustment ? `<span class="muted">Penyesuaian stok</span>` : "—";
-    const editedNote = Number.isInteger(Number(row.editedQty)) && Number(row.editedQty) > 0
+    const editedNote = row.editedQty !== undefined && row.editedQty !== null
       ? `<div class="muted">Jumlah akhir batch: ${integer(row.editedQty)} unit</div>` : "";
     const dateCell = isFutureSchedule
       ? `Terjadwal · ${formatDate(dateFromKey(movementBusinessDate(row)))}<div class="muted">Dibuat ${formatDate(row.createdAt)} · ${formatTime(row.createdAt)}</div>`
@@ -10829,7 +11010,7 @@ async function openManualStockInputModal(event) {
   const menuCatalogReady = manualStockMenuCatalogReady && manualStockMenuCatalogBranchKey === currentManualCatalogBranch;
   const targetDateLabel = formatDate(dateFromKey(targetBusinessDate), { day: "numeric", month: "long", year: "numeric" });
   root.innerHTML = `<div class="modal-backdrop" data-manual-stock-backdrop><section class="modal"><div class="modal-head"><div><h2>Input stok manual</h2><p>Tujuan tanggal: <strong>${targetDateLabel}</strong>. Scan QR/barcode menu atau ketik nama menu.${futureTarget ? " Stok akan dijadwalkan dan baru tersedia saat tanggal tersebut dimulai." : " Stok hanya ditambahkan jika tidak ada pengajuan yang menunggu."}</p></div><button class="modal-close" data-manual-stock-close>×</button></div>
-    <form id="manual-stock-input-form"><div class="form-field"><label>Scan QR / cari nama menu</label><input id="manual-stock-lookup" type="search" autocomplete="off" placeholder="${menuCatalogReady ? "Scan QR atau ketik nama menu..." : "Menyiapkan daftar menu..."}" ${menuCatalogReady ? "" : "disabled"} autofocus><div id="manual-stock-catalog-status" class="helper-text ${menuCatalogReady ? "hidden" : ""}">Daftar menu sedang disiapkan dari data halaman.</div></div>
+    <form id="manual-stock-input-form"><div class="form-field"><label>Scan QR / cari nama menu</label><div class="camera-search-controls"><input id="manual-stock-lookup" type="search" autocomplete="off" placeholder="${menuCatalogReady ? "Scan QR atau ketik nama menu..." : "Menyiapkan daftar menu..."}" ${menuCatalogReady ? "" : "disabled"} autofocus><button type="button" class="camera-scan-btn" id="manual-stock-camera-scan" aria-label="Scan menu dengan kamera" title="Scan dengan kamera" ${menuCatalogReady ? "" : "disabled"}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h3l1.5-2h7L17 7.5h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18V9A1.5 1.5 0 0 1 4 7.5Z"/><circle cx="12" cy="13" r="3.4"/><path d="M18 10h.01"/></svg></button></div><div id="manual-stock-catalog-status" class="helper-text ${menuCatalogReady ? "hidden" : ""}">Daftar menu sedang disiapkan dari data halaman.</div></div>
       <div id="manual-stock-search-results" class="manual-lookup-results"></div><div id="manual-stock-selected" class="manual-existing-banner"></div>
       <input type="hidden" name="menuId" value="">
       <div id="manual-stock-quantity-fields" class="hidden"><div class="form-field"><label>Jumlah stok masuk tanggal ${targetDateLabel}</label><input name="qty" type="number" min="1" max="100000" step="1" placeholder="Jumlah unit" required></div><div class="form-field"><label>Catatan (opsional)</label><input name="note" maxlength="160" placeholder="Contoh: stok kiriman tanggal ${targetDateLabel}"></div><div class="form-actions"><button class="btn btn-primary" type="submit">Simpan stok</button></div></div>
@@ -10841,6 +11022,14 @@ async function openManualStockInputModal(event) {
   const quantityFields = root.querySelector("#manual-stock-quantity-fields");
   const pendingBox = root.querySelector("#manual-stock-pending");
   const close = () => { root.innerHTML = ""; };
+  root.querySelector("#manual-stock-camera-scan")?.addEventListener("click", () => openMenuCameraScanner({
+    title: "Scan menu untuk input stok manual",
+    onDetected: code => {
+      lookup.value = code;
+      lookup.dispatchEvent(new Event("input", { bubbles: true }));
+      lookup.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    }
+  }));
   root.querySelectorAll("[data-manual-stock-close], [data-manual-stock-backdrop]").forEach(item => item.addEventListener("click", event => {
     if (event.target === item || item.matches("[data-manual-stock-close]")) close();
   }));
@@ -10949,13 +11138,13 @@ function openDailyStockEditModal(movementId) {
     }
   }
   const root = $("#modal-root");
-  root.innerHTML = `<div class="modal-backdrop" data-daily-stock-edit-backdrop><section class="modal"><div class="modal-head"><div><h2>Edit stok masuk</h2><p>${escapeHtml(movement.menuName || "Menu")} · ${escapeHtml(movement.partnerName || "—")}</p></div><button class="modal-close" data-daily-stock-edit-close>×</button></div><form id="daily-stock-edit-form"><div class="form-field"><label>Jumlah akhir batch</label><input name="qty" type="number" min="1" max="100000" step="1" value="${currentQty}" required></div><div class="form-field"><label>Catatan perubahan</label><input name="note" maxlength="160" placeholder="Contoh: koreksi jumlah input"></div><div class="form-actions"><button type="button" class="btn btn-light" data-daily-stock-edit-close>Batal</button><button type="submit" class="btn btn-primary">Simpan perubahan</button></div></form></section></div>`;
+  root.innerHTML = `<div class="modal-backdrop" data-daily-stock-edit-backdrop><section class="modal"><div class="modal-head"><div><h2>Edit stok masuk</h2><p>${escapeHtml(movement.menuName || "Menu")} · ${escapeHtml(movement.partnerName || "—")}</p></div><button class="modal-close" data-daily-stock-edit-close>×</button></div><form id="daily-stock-edit-form"><div class="form-field"><label>Jumlah akhir batch</label><input name="qty" type="number" min="0" max="100000" step="1" value="${currentQty}" required></div><div class="form-field"><label>Catatan perubahan</label><input name="note" maxlength="160" placeholder="Contoh: koreksi jumlah input"></div><div class="form-actions"><button type="button" class="btn btn-light" data-daily-stock-edit-close>Batal</button><button type="submit" class="btn btn-primary">Simpan perubahan</button></div></form></section></div>`;
   root.querySelector("#daily-stock-edit-form").addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget, button = form.querySelector('[type="submit"]');
     const data = Object.fromEntries(new FormData(form));
     const qty = Number(data.qty);
-    if (!Number.isInteger(qty) || qty < 1 || qty > 100000) return toast("Jumlah stok harus antara 1 sampai 100.000.", "error");
+    if (!Number.isInteger(qty) || qty < 0 || qty > 100000) return toast("Jumlah stok harus antara 0 sampai 100.000.", "error");
     setBusy(button, true, "Menyimpan...");
     try {
       await callApi("editDailyStockMovement", { movementId, qty, note: data.note });
@@ -10973,7 +11162,7 @@ async function deleteDailyStockMovement(movementId, button) {
   if (!["superadmin", "spv"].includes(profile?.role)) return toast("Hanya SPV atau Superadmin yang dapat menghapus stok harian.", "error");
   const movement = store.dailyStockMovements.find(item => item.id === movementId);
   if (!movement || movement.type !== "in" || movement.voided) return toast("Batch stok tidak ditemukan atau sudah dihapus.", "error");
-  const effectiveQty = Number(movement.editedQty || movement.qty || 0);
+  const effectiveQty = effectiveMovementQty(movement);
   const dateLabel = formatDate(movement.createdAt, { day: "numeric", month: "long", year: "numeric" });
   const ok = await kalapConfirm(
     `Batalkan penerimaan stok ${movement.menuName || "menu"} (jumlah batch saat ini ${integer(effectiveQty)} unit) tanggal ${dateLabel}? Saldo yang dikurangi dihitung dari jumlah akhir batch setelah edit dan seluruh koreksi yang telah diterima. Batch asli disembunyikan dari daftar operasional, pengajuan terkait ditandai dibatalkan, dan catatan audit tetap disimpan. Jika sebagian batch sudah terjual, saldo yang masih tersedia dikurangi sampai nol dan jumlah yang sudah terpakai dicatat di audit.`,
@@ -11102,7 +11291,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.12", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.15", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
