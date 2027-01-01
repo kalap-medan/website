@@ -1455,6 +1455,285 @@ const processSpvEditDailyStockMovement = async (actorUidInput, payloadInput) => 
   }
 };
 
+// Pembatalan transaksi POS dijalankan di server agar pembaruan transaksi, stok,
+// pergerakan, arus kas, dan penjualan Mitra selalu konsisten dalam satu transaksi.
+const processCancelSale = async (actorUidInput, payloadInput) => {
+  const { FieldValue } = require("firebase-admin/firestore");
+  const actorUid = String(actorUidInput || "").trim();
+  if (!actorUid) throw new HttpsError("unauthenticated", "Silakan login kembali.", { phase: "memverifikasi sesi" });
+
+  const payload = payloadInput && typeof payloadInput === "object" ? payloadInput : {};
+  const transactionId = String(payload.transactionId || "").trim();
+  if (!transactionId || transactionId.length > 150) {
+    throw new HttpsError("invalid-argument", "Transaksi tidak valid.", { phase: "memvalidasi ID transaksi" });
+  }
+
+  const actorRef = db.collection("users").doc(actorUid);
+  const saleRef = db.collection("transactions").doc(transactionId);
+  const [actorSnap, firstSaleSnap] = await Promise.all([actorRef.get(), saleRef.get()]);
+  const actor = actorSnap.exists ? actorSnap.data() : null;
+  if (!actor || actor.active !== true || !["superadmin", "spv", "cashier"].includes(String(actor.role || ""))) {
+    throw new HttpsError("permission-denied", "Akun tidak memiliki izin membatalkan transaksi.", { phase: "memverifikasi akun" });
+  }
+  if (!firstSaleSnap.exists) throw new HttpsError("not-found", "Transaksi tidak ditemukan.", { phase: "mencari transaksi" });
+  const firstSale = firstSaleSnap.data();
+  if (firstSale.status !== "completed") {
+    throw new HttpsError("failed-precondition", "Transaksi ini sudah dibatalkan atau tidak dapat dibatalkan.", { phase: "memvalidasi status transaksi" });
+  }
+
+  const role = String(actor.role);
+  const actorName = String(actor.displayName || actor.email || "Pengguna").trim() || "Pengguna";
+  const branchId = String(firstSale.branchId || "cabang-1").trim();
+  const assignedBranchId = String(actor.branchId || "").trim();
+  const suppliedBranchId = String(payload.branchId || "").trim();
+  if (!branchId) throw new HttpsError("failed-precondition", "Cabang transaksi tidak dapat ditentukan.", { phase: "memvalidasi cabang transaksi" });
+  if (suppliedBranchId && suppliedBranchId !== branchId) {
+    throw new HttpsError("permission-denied", "Transaksi tidak termasuk cabang yang sedang dipilih.", { phase: "memvalidasi cabang aktif" });
+  }
+  if (role !== "superadmin" && assignedBranchId !== branchId) {
+    throw new HttpsError("permission-denied", "Akun hanya dapat membatalkan transaksi pada cabang penugasannya.", { phase: "memvalidasi cabang akun" });
+  }
+  if (role === "cashier" && String(firstSale.cashierUid || "") !== actorUid) {
+    throw new HttpsError("permission-denied", "Kasir hanya dapat membatalkan transaksi miliknya sendiri.", { phase: "memvalidasi pemilik transaksi" });
+  }
+
+  const hasCashflowLink = typeof firstSale.cashflowId === "string" && firstSale.cashflowId.trim().length > 0;
+  const hasPartnerSaleLinks = Array.isArray(firstSale.partnerSaleIds);
+  if (role === "cashier" && (!hasCashflowLink || !hasPartnerSaleLinks)) {
+    throw new HttpsError("failed-precondition", "Transaksi versi lama perlu dibatalkan oleh Admin/SPV agar stok, arus kas, dan penjualan Mitra tetap konsisten.", { phase: "memvalidasi kelengkapan referensi transaksi" });
+  }
+
+  const sourceItems = Array.isArray(firstSale.items) ? firstSale.items : [];
+  if (!sourceItems.length || sourceItems.length > 249) {
+    throw new HttpsError("failed-precondition", "Rincian item transaksi tidak valid atau melebihi kapasitas aman pembatalan.", { phase: "memvalidasi rincian transaksi" });
+  }
+  const businessDate = String(firstSale.businessDate || timestampToJakartaDateKey(firstSale.createdAt) || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
+    throw new HttpsError("failed-precondition", "Tanggal transaksi tidak valid. Hubungi Admin untuk pemeriksaan manual.", { phase: "memvalidasi tanggal transaksi" });
+  }
+
+  // Pertahankan urutan item transaksi, tetapi kelompokkan menu untuk memperbarui
+  // saldo menu satu kali saja apabila data transaksi lama memiliki menu duplikat.
+  const normalizedItems = sourceItems.map(item => {
+    const menuId = String(item?.menuId || "").trim();
+    const qty = Number(item?.qty);
+    if (!menuId || !Number.isSafeInteger(qty) || qty < 1 || qty > 100000) {
+      throw new HttpsError("failed-precondition", "Rincian jumlah menu pada transaksi tidak valid.", { phase: "memvalidasi jumlah menu" });
+    }
+    return { menuId, qty, name: String(item?.name || "Menu") , partnerId: item?.partnerId || null, partnerName: item?.partnerName || "—" };
+  });
+  const menuIds = [...new Set(normalizedItems.map(item => item.menuId))];
+  const menuRefs = menuIds.map(id => db.collection("menus").doc(id));
+  const archiveRefs = menuIds.map(id => db.collection("menuArchives").doc(id));
+  const movementRefs = normalizedItems.map(() => db.collection("stockMovements").doc());
+  const knownCashflowIds = hasCashflowLink ? [String(firstSale.cashflowId).trim()] : [];
+  const knownPartnerSaleIds = hasPartnerSaleLinks ? [...new Set(firstSale.partnerSaleIds.map(id => String(id || "").trim()).filter(Boolean))] : [];
+  const cashflowRefs = knownCashflowIds.map(id => db.collection("cashflows").doc(id));
+  const partnerSaleRefs = knownPartnerSaleIds.map(id => db.collection("partnerSales").doc(id));
+  const needsLegacyCashflowLookup = !hasCashflowLink && role !== "cashier";
+  const needsLegacyPartnerLookup = !hasPartnerSaleLinks && role !== "cashier";
+  const estimatedWrites = 1 + menuIds.length + normalizedItems.length + cashflowRefs.length + partnerSaleRefs.length;
+  if (estimatedWrites > 500) {
+    throw new HttpsError("resource-exhausted", "Rincian transaksi melebihi kapasitas aman pembatalan Firestore. Hubungi Admin untuk penanganan transaksi ini.", { phase: "memvalidasi kapasitas pembatalan" });
+  }
+
+  const branchRef = db.collection("branches").doc(branchId);
+  const businessClosingRef = db.collection("dailyClosings").doc(branchId === "cabang-1" ? businessDate : `${branchId}__${businessDate}`);
+  const stockBusinessDate = getJakartaDateKey(new Date());
+  const stockClosingRef = db.collection("dailyClosings").doc(branchId === "cabang-1" ? stockBusinessDate : `${branchId}__${stockBusinessDate}`);
+  const cancelReason = String(payload.reason || "Dibatalkan melalui riwayat transaksi.").trim().slice(0, 180);
+
+  try {
+    return await db.runTransaction(async tx => {
+      const reads = await Promise.all([
+        tx.get(actorRef), tx.get(saleRef), tx.get(branchRef), tx.get(businessClosingRef),
+        ...(stockBusinessDate === businessDate ? [] : [tx.get(stockClosingRef)]),
+        ...menuRefs.map(ref => tx.get(ref)), ...archiveRefs.map(ref => tx.get(ref)),
+        ...cashflowRefs.map(ref => tx.get(ref)), ...partnerSaleRefs.map(ref => tx.get(ref)),
+        ...(needsLegacyCashflowLookup ? [tx.get(db.collection("cashflows").where("transactionId", "==", transactionId))] : []),
+        ...(needsLegacyPartnerLookup ? [tx.get(db.collection("partnerSales").where("transactionId", "==", transactionId))] : [])
+      ]);
+
+      let cursor = 0;
+      const currentActorSnap = reads[cursor++];
+      const currentSaleSnap = reads[cursor++];
+      const branchSnap = reads[cursor++];
+      const businessClosingSnap = reads[cursor++];
+      const stockClosingSnap = stockBusinessDate === businessDate ? businessClosingSnap : reads[cursor++];
+      const liveMenuSnaps = reads.slice(cursor, cursor += menuRefs.length);
+      const archivedMenuSnaps = reads.slice(cursor, cursor += archiveRefs.length);
+      const linkedCashflowSnaps = reads.slice(cursor, cursor += cashflowRefs.length);
+      const linkedPartnerSnaps = reads.slice(cursor, cursor += partnerSaleRefs.length);
+      const legacyCashflowSnap = needsLegacyCashflowLookup ? reads[cursor++] : null;
+      const legacyPartnerSnap = needsLegacyPartnerLookup ? reads[cursor++] : null;
+
+      const currentActor = currentActorSnap.exists ? currentActorSnap.data() : null;
+      if (!currentActor || currentActor.active !== true || currentActor.role !== role
+        || !["superadmin", "spv", "cashier"].includes(String(currentActor.role || ""))) {
+        throw new HttpsError("permission-denied", "Akun sudah tidak aktif atau hak akses berubah. Silakan login kembali.", { phase: "memverifikasi ulang akun" });
+      }
+      if (role !== "superadmin" && String(currentActor.branchId || "").trim() !== branchId) {
+        throw new HttpsError("permission-denied", "Penempatan cabang akun berubah. Muat ulang sesi akun.", { phase: "memverifikasi ulang cabang" });
+      }
+      if (role === "cashier" && String(currentSaleSnap.data()?.cashierUid || "") !== actorUid) {
+        throw new HttpsError("permission-denied", "Kasir hanya dapat membatalkan transaksi miliknya sendiri.", { phase: "memverifikasi ulang pemilik transaksi" });
+      }
+      if (!currentSaleSnap.exists || currentSaleSnap.data()?.status !== "completed") {
+        throw new HttpsError("aborted", "Transaksi sudah diproses oleh pengguna lain. Stok tidak dikembalikan dua kali.", { phase: "memvalidasi ulang status transaksi" });
+      }
+      const currentSale = currentSaleSnap.data();
+      const currentBranchId = String(currentSale.branchId || "cabang-1").trim();
+      if (currentBranchId !== branchId || String(currentSale.businessDate || timestampToJakartaDateKey(currentSale.createdAt) || "") !== businessDate) {
+        throw new HttpsError("aborted", "Data transaksi berubah saat pembatalan dimulai. Muat ulang riwayat transaksi.", { phase: "memvalidasi ulang data transaksi" });
+      }
+      if (!branchSnap.exists || (role !== "superadmin" && branchSnap.data()?.active !== true)) {
+        throw new HttpsError("failed-precondition", "Cabang tidak ditemukan atau sudah dinonaktifkan.", { phase: "memvalidasi cabang" });
+      }
+      const lockedStatuses = ["closing", "closed", "reopening"];
+      if ((businessClosingSnap.exists && lockedStatuses.includes(String(businessClosingSnap.data()?.status || "")))
+        || (stockClosingSnap.exists && lockedStatuses.includes(String(stockClosingSnap.data()?.status || ""))) ) {
+        throw new HttpsError("failed-precondition", "Tanggal transaksi atau hari berjalan sudah masuk proses/selesai closing. Transaksi tidak dapat dibatalkan.", { phase: "memeriksa status closing" });
+      }
+
+      const currentItems = Array.isArray(currentSale.items) ? currentSale.items : [];
+      const currentSignature = currentItems.map(item => `${String(item?.menuId || "")}:${Number(item?.qty || 0)}`).join("|");
+      const preparedSignature = normalizedItems.map(item => `${item.menuId}:${item.qty}`).join("|");
+      if (currentSignature !== preparedSignature || currentItems.length !== normalizedItems.length) {
+        throw new HttpsError("aborted", "Rincian item transaksi berubah. Muat ulang riwayat transaksi sebelum membatalkan.", { phase: "memvalidasi ulang rincian item" });
+      }
+
+      const menuById = new Map();
+      for (let index = 0; index < menuIds.length; index += 1) {
+        const liveSnap = liveMenuSnaps[index];
+        const archiveSnap = archivedMenuSnaps[index];
+        const chosenSnap = liveSnap.exists ? liveSnap : archiveSnap;
+        if (!chosenSnap.exists) {
+          const affectedItem = normalizedItems.find(item => item.menuId === menuIds[index]);
+          throw new HttpsError("not-found", `Menu ${affectedItem?.name || "transaksi"} tidak ditemukan. Hubungi Admin untuk pemeriksaan manual.`, { phase: "mencari menu transaksi" });
+        }
+        const menu = chosenSnap.data();
+        const menuBranchId = String(menu.branchId || "cabang-1").trim();
+        if (menuBranchId !== branchId) {
+          throw new HttpsError("permission-denied", "Salah satu menu transaksi tidak termasuk cabang transaksi ini.", { phase: "memvalidasi cabang menu" });
+        }
+        menuById.set(menuIds[index], {
+          ref: liveSnap.exists ? menuRefs[index] : archiveRefs[index],
+          menu, isLive: liveSnap.exists,
+          stockBefore: (liveSnap.exists && isPartnerStockMenuServer(menu)
+            && String(menu.stockBusinessDate || "") !== stockBusinessDate)
+            ? 0 : Math.max(0, Number(menu.stock || 0))
+        });
+      }
+
+      const cashflowDocs = [];
+      linkedCashflowSnaps.forEach((snap, index) => {
+        if (!snap.exists) return;
+        const data = snap.data();
+        if (String(data.transactionId || "") !== transactionId) {
+          throw new HttpsError("failed-precondition", "Referensi arus kas transaksi tidak cocok. Pembatalan dihentikan agar data lain tidak berubah.", { phase: "memvalidasi referensi arus kas" });
+        }
+        cashflowDocs.push({ ref: cashflowRefs[index], data });
+      });
+      if (legacyCashflowSnap) {
+        legacyCashflowSnap.docs.forEach(snap => {
+          if (String(snap.data().transactionId || "") === transactionId) cashflowDocs.push({ ref: snap.ref, data: snap.data() });
+        });
+      }
+
+      const partnerSaleDocs = [];
+      linkedPartnerSnaps.forEach((snap, index) => {
+        if (!snap.exists) return;
+        const data = snap.data();
+        if (String(data.transactionId || "") !== transactionId) {
+          throw new HttpsError("failed-precondition", "Referensi penjualan Mitra tidak cocok. Pembatalan dihentikan agar data lain tidak berubah.", { phase: "memvalidasi referensi penjualan Mitra" });
+        }
+        partnerSaleDocs.push({ ref: partnerSaleRefs[index], data });
+      });
+      if (legacyPartnerSnap) {
+        legacyPartnerSnap.docs.forEach(snap => {
+          if (String(snap.data().transactionId || "") === transactionId) partnerSaleDocs.push({ ref: snap.ref, data: snap.data() });
+        });
+      }
+
+      const uniqueCashflows = [...new Map(cashflowDocs.map(item => [item.ref.id, item])).values()];
+      const uniquePartnerSales = [...new Map(partnerSaleDocs.map(item => [item.ref.id, item])).values()];
+      const writeCount = 1 + menuIds.length + normalizedItems.length + uniqueCashflows.length + uniquePartnerSales.length;
+      if (writeCount > 500) {
+        throw new HttpsError("resource-exhausted", "Rincian transaksi melebihi kapasitas aman pembatalan Firestore.", { phase: "memvalidasi kapasitas penulisan" });
+      }
+
+      const createdAt = FieldValue.serverTimestamp();
+      const cancelMovementIds = [];
+      const runningStockByMenu = new Map([...menuById.entries()].map(([menuId, value]) => [menuId, value.stockBefore]));
+      const lastMovementByMenu = new Map();
+      for (let index = 0; index < normalizedItems.length; index += 1) {
+        const item = normalizedItems[index];
+        const currentStock = Number(runningStockByMenu.get(item.menuId) || 0);
+        const stockAfter = currentStock + item.qty;
+        if (!Number.isSafeInteger(stockAfter) || stockAfter < 0) {
+          throw new HttpsError("failed-precondition", `Stok ${item.name} melebihi batas angka yang aman.`, { phase: "menghitung stok pengembalian" });
+        }
+        const menuInfo = menuById.get(item.menuId);
+        const movementRef = movementRefs[index];
+        cancelMovementIds.push(movementRef.id);
+        tx.create(movementRef, {
+          type: "sale_cancel", qty: item.qty, businessDate: stockBusinessDate,
+          menuId: item.menuId, menuName: menuInfo.menu.name || item.name || "Menu",
+          partnerId: menuInfo.menu.partnerId || item.partnerId || null,
+          partnerName: menuInfo.menu.partnerName || item.partnerName || "—",
+          stockBefore: currentStock, stockAfter, transactionId,
+          transactionCode: currentSale.transactionCode || transactionId,
+          actorUid, actorName,
+          note: "Pengembalian stok akibat pembatalan transaksi",
+          createdAt, branchId
+        });
+        runningStockByMenu.set(item.menuId, stockAfter);
+        lastMovementByMenu.set(item.menuId, movementRef.id);
+      }
+
+      for (const [menuId, menuInfo] of menuById.entries()) {
+        const update = {
+          stock: runningStockByMenu.get(menuId), updatedAt: createdAt,
+          lastMovementId: lastMovementByMenu.get(menuId)
+        };
+        if (menuInfo.isLive && isPartnerStockMenuServer(menuInfo.menu)) update.stockBusinessDate = stockBusinessDate;
+        tx.update(menuInfo.ref, update);
+      }
+
+      tx.update(saleRef, {
+        status: "cancelled", cancelledAt: createdAt, cancelledBy: actorUid,
+        cancelledByName: actorName, cancelBusinessDate: businessDate,
+        cancelReason: cancelReason || "Dibatalkan melalui riwayat transaksi.",
+        cancelMovementIds
+      });
+      uniqueCashflows.forEach(item => tx.update(item.ref, {
+        status: "cancelled", cancelledAt: createdAt,
+        cancelledBy: actorUid, cancelledByName: actorName
+      }));
+      uniquePartnerSales.forEach(item => tx.update(item.ref, {
+        status: "cancelled", cancelledAt: createdAt,
+        cancelledBy: actorUid, cancelledByName: actorName
+      }));
+
+      return {
+        transactionId, transactionCode: currentSale.transactionCode || transactionId,
+        restoredItems: normalizedItems.length, restoredMenus: menuIds.length,
+        cashflowsCancelled: uniqueCashflows.length, partnerSalesCancelled: uniquePartnerSales.length
+      };
+    });
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    const sourceCode = String(error?.code || "unknown");
+    const sourceMessage = String(error?.message || "unknown").replace(/\s+/g, " ").slice(0, 300);
+    console.error("Cloud Function pembatalan transaksi gagal.", {
+      actorUid, transactionId, sourceCode, sourceMessage, stack: error?.stack || null
+    });
+    throw new HttpsError("internal", "Pembatalan transaksi gagal disimpan oleh server.", {
+      phase: "menyimpan pembatalan transaksi", sourceCode, sourceMessage
+    });
+  }
+};
+
 const authenticatedStaffHttp = (functionName, processor, fallbackMessage) => onRequest(
   { ...receiveStockFunctionOptions, cors: true, invoker: "public" },
   async (req, res) => {
@@ -1498,6 +1777,9 @@ exports.createSaleHttp = authenticatedStaffHttp(
 );
 exports.editDailyStockMovementHttp = authenticatedStaffHttp(
   "editDailyStockMovementHttp", processSpvEditDailyStockMovement, "Edit stok gagal diproses oleh server."
+);
+exports.cancelSaleHttp = authenticatedStaffHttp(
+  "cancelSaleHttp", processCancelSale, "Pembatalan transaksi gagal diproses oleh server."
 );
 
 // Endpoint pengajuan cetak stiker Mitra. Penyimpanan dilakukan melalui Admin SDK
