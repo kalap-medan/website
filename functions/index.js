@@ -157,7 +157,12 @@ const processManualReceiveStock = async (actorUidInput, payloadInput) => {
     const closingRef = db.collection("dailyClosings").doc(closingId);
     const lockRef = db.collection("stockRequestLocks").doc(menuId);
     const movementRef = db.collection("stockMovements").doc();
-    const requestQuery = db.collection("stockRequests").where("menuId", "==", menuId).limit(1001);
+    // Batasi pembacaan pengajuan hanya pada menu dan cabang yang sedang diproses.
+    // Cabang utama juga membaca dokumen lama yang belum memiliki branchId.
+    const requestCollection = db.collection("stockRequests");
+    const requestQuery = branchId === "cabang-1"
+      ? requestCollection.where("menuId", "==", menuId).limit(1001)
+      : requestCollection.where("branchId", "==", branchId).where("menuId", "==", menuId).limit(1001);
 
     const dateStart = new Date(`${businessDate}T00:00:00.000+07:00`);
     const dateEnd = new Date(dateStart.getTime() + 86400000);
@@ -1031,6 +1036,469 @@ exports.receiveManualStockHttp = onRequest(
   }
 );
 
+
+// POS SPV: proses seluruh dokumen penjualan melalui Admin SDK setelah verifikasi
+// profil aktif dan cabang yang ditetapkan pada users/{uid}. Ini menghindari Rules
+// client-side yang sebelumnya menolak transaksi multi-dokumen meskipun tombol bayar valid.
+const processSpvCreateSale = async (actorUidInput, payloadInput) => {
+  const { FieldValue } = require("firebase-admin/firestore");
+  const actorUid = String(actorUidInput || "").trim();
+  if (!actorUid) throw new HttpsError("unauthenticated", "Silakan login kembali.", { phase: "memverifikasi sesi" });
+  const payload = payloadInput && typeof payloadInput === "object" ? payloadInput : {};
+  const actorRef = db.collection("users").doc(actorUid);
+  const actorSnap = await actorRef.get();
+  const actor = actorSnap.exists ? actorSnap.data() : null;
+  if (!actor || actor.active !== true || actor.role !== "spv") {
+    throw new HttpsError("permission-denied", "Akun tidak memiliki izin melakukan transaksi POS SPV.", { phase: "memverifikasi profil SPV" });
+  }
+  const branchId = String(actor.branchId || "").trim();
+  const suppliedBranchId = String(payload.branchId || "").trim();
+  if (!branchId || (suppliedBranchId && suppliedBranchId !== branchId)) {
+    throw new HttpsError("permission-denied", "Transaksi hanya dapat dilakukan pada cabang yang ditugaskan kepada akun SPV.", { phase: "memvalidasi cabang SPV" });
+  }
+  const branchRef = db.collection("branches").doc(branchId);
+  const branchSnap = await branchRef.get();
+  if (!branchSnap.exists || branchSnap.data()?.active !== true) {
+    throw new HttpsError("failed-precondition", "Cabang SPV tidak ditemukan atau sudah dinonaktifkan.", { phase: "memvalidasi cabang aktif" });
+  }
+
+  const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
+  if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) {
+    throw new HttpsError("invalid-argument", "Metode pembayaran tidak valid.", { phase: "memvalidasi pembayaran" });
+  }
+  const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
+  if (paymentMethod === "kalap_operational" && !operationalNote) {
+    throw new HttpsError("invalid-argument", "Catatan penggunaan operasional wajib diisi.", { phase: "memvalidasi pembayaran" });
+  }
+  if (!Array.isArray(payload.items) || payload.items.length < 1) {
+    throw new HttpsError("invalid-argument", "Keranjang transaksi tidak valid.", { phase: "memvalidasi keranjang" });
+  }
+  const quantities = new Map();
+  for (const item of payload.items) {
+    const menuId = String(item?.menuId || "").trim();
+    const qty = Number(item?.qty);
+    if (!menuId || !Number.isSafeInteger(qty) || qty < 1 || qty > 1000) {
+      throw new HttpsError("invalid-argument", "Jumlah menu tidak valid.", { phase: "memvalidasi jumlah menu" });
+    }
+    const combinedQty = (quantities.get(menuId) || 0) + qty;
+    if (!Number.isSafeInteger(combinedQty) || combinedQty > 100000) {
+      throw new HttpsError("invalid-argument", "Jumlah gabungan salah satu menu melebihi batas yang aman.", { phase: "memvalidasi jumlah menu" });
+    }
+    quantities.set(menuId, combinedQty);
+  }
+  const menuIds = [...quantities.keys()];
+  if (menuIds.length > 249) {
+    throw new HttpsError("resource-exhausted", "Keranjang melebihi kapasitas aman satu transaksi POS.", { phase: "memvalidasi kapasitas transaksi" });
+  }
+  const menuRefs = menuIds.map(id => db.collection("menus").doc(id));
+  const saleRef = db.collection("transactions").doc();
+  const cashflowRef = db.collection("cashflows").doc();
+  const movementRefs = menuIds.map(() => db.collection("stockMovements").doc());
+  const transactionDate = new Date();
+  const businessDate = getJakartaDateKey(transactionDate);
+  const closingId = branchId === "cabang-1" ? businessDate : `${branchId}__${businessDate}`;
+  const closingRef = db.collection("dailyClosings").doc(closingId);
+  const dateCode = businessDate.replaceAll("-", "").slice(2);
+  const code = `KLP-${dateCode}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+
+  return db.runTransaction(async tx => {
+    const [actorCheck, branchCheck, closingSnap, ...menuSnaps] = await Promise.all([
+      tx.get(actorRef), tx.get(branchRef), tx.get(closingRef), ...menuRefs.map(ref => tx.get(ref))
+    ]);
+    const currentActor = actorCheck.exists ? actorCheck.data() : null;
+    if (!currentActor || currentActor.active !== true || currentActor.role !== "spv"
+      || String(currentActor.branchId || "").trim() !== branchId) {
+      throw new HttpsError("permission-denied", "Profil SPV atau penempatan cabang berubah. Silakan login kembali.", { phase: "memverifikasi ulang profil SPV" });
+    }
+    if (!branchCheck.exists || branchCheck.data()?.active !== true) {
+      throw new HttpsError("failed-precondition", "Cabang sudah tidak aktif.", { phase: "memverifikasi ulang cabang" });
+    }
+    if (closingSnap.exists && ["closing", "closed", "reopening"].includes(String(closingSnap.data()?.status || ""))) {
+      throw new HttpsError("failed-precondition", "Closing harian sedang diproses atau sudah selesai. Transaksi baru tidak dapat dibuat untuk tanggal ini.", { phase: "memeriksa closing harian" });
+    }
+
+    const prepared = [];
+    let total = 0;
+    for (let i = 0; i < menuSnaps.length; i += 1) {
+      const snap = menuSnaps[i];
+      if (!snap.exists) throw new HttpsError("not-found", "Salah satu menu tidak ditemukan.", { phase: "memeriksa menu" });
+      const menu = snap.data();
+      const menuId = menuIds[i];
+      const menuBranchId = String(menu.branchId || "cabang-1").trim();
+      if (menuBranchId !== branchId) {
+        throw new HttpsError("permission-denied", `Menu ${menu.name || menuId} bukan milik cabang SPV ini.`, { phase: "memvalidasi kepemilikan menu" });
+      }
+      if (menu.active === false || menu.deleted === true) {
+        throw new HttpsError("failed-precondition", `Menu ${menu.name || menuId} sedang nonaktif.`, { phase: "memvalidasi menu aktif" });
+      }
+      const qty = quantities.get(menuId);
+      const isPartnerMenu = isPartnerStockMenuServer(menu);
+      const stockBefore = isPartnerMenu && String(menu.stockBusinessDate || "") !== businessDate
+        ? 0 : Math.max(0, Number(menu.stock || 0));
+      if (!Number.isSafeInteger(stockBefore) || stockBefore < qty) {
+        throw new HttpsError("failed-precondition", `Stok ${menu.name || "menu"} tidak cukup. Tersedia ${Math.max(0, Number(stockBefore) || 0)}.`, { phase: "memeriksa saldo stok" });
+      }
+      const price = Number(menu.price || 0);
+      const subtotal = price * qty;
+      if (!Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(subtotal)) {
+        throw new HttpsError("failed-precondition", `Harga menu ${menu.name || "menu"} tidak valid.`, { phase: "memvalidasi harga menu" });
+      }
+      total += subtotal;
+      if (!Number.isSafeInteger(total)) throw new HttpsError("failed-precondition", "Total transaksi melebihi batas angka yang aman.", { phase: "menghitung total transaksi" });
+      prepared.push({ menuId, ref: menuRefs[i], movementRef: movementRefs[i], name: String(menu.name || "Menu"),
+        partnerId: menu.partnerId || null, partnerName: menu.partnerName || "—", isPartnerStockMenu: isPartnerMenu,
+        price, qty, subtotal, stockBefore, stockAfter: stockBefore - qty });
+    }
+    if (total < 1) throw new HttpsError("failed-precondition", "Total transaksi tidak valid.", { phase: "menghitung total transaksi" });
+    const amountReceived = paymentMethod === "cash" ? Number(payload.amountReceived) : null;
+    if (paymentMethod === "cash" && (!Number.isSafeInteger(amountReceived) || amountReceived < total)) {
+      throw new HttpsError("invalid-argument", "Nominal uang tunai yang diterima harus sama dengan atau lebih besar dari total belanja.", { phase: "memvalidasi nominal tunai" });
+    }
+    const changeAmount = paymentMethod === "cash" ? amountReceived - total : 0;
+    const createdAt = FieldValue.serverTimestamp();
+    const storedItems = prepared.map(item => ({ menuId: item.menuId, name: item.name, partnerId: item.partnerId,
+      partnerName: item.partnerName, price: item.price, qty: item.qty, subtotal: item.subtotal,
+      stockBefore: item.stockBefore, stockAfter: item.stockAfter, movementId: item.movementRef.id }));
+    const isOperational = paymentMethod === "kalap_operational";
+    const partnerGroups = new Map();
+    for (const item of prepared) {
+      if (!item.partnerId) continue;
+      if (!partnerGroups.has(item.partnerId)) {
+        partnerGroups.set(item.partnerId, { total: 0, qty: 0, items: [], partnerName: item.partnerName,
+          ref: db.collection("partnerSales").doc() });
+      }
+      const group = partnerGroups.get(item.partnerId);
+      group.total += item.subtotal;
+      group.qty += item.qty;
+      group.items.push({ menuId: item.menuId, name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal });
+    }
+    const writeCount = 2 + prepared.length * 2 + partnerGroups.size;
+    if (writeCount > 500) throw new HttpsError("resource-exhausted", "Jumlah jenis menu melebihi kapasitas aman transaksi Firestore.", { phase: "memvalidasi kapasitas penulisan" });
+    const partnerSaleIds = [...partnerGroups.values()].map(group => group.ref.id);
+    const cashierName = String(currentActor.displayName || currentActor.email || "Pengguna");
+
+    tx.create(saleRef, {
+      transactionCode: code, items: storedItems, movementIds: movementRefs.map(ref => ref.id),
+      cashflowId: cashflowRef.id, partnerSaleIds, total, paymentMethod,
+      payerType: isOperational ? "kalap" : "customer", isOperationalSale: isOperational,
+      operationalNote: isOperational ? operationalNote : null, businessDate,
+      amountReceived, changeAmount, cashierUid: actorUid, cashierName,
+      createdAt, status: "completed", branchId
+    });
+    for (const item of prepared) {
+      tx.update(item.ref, {
+        stock: item.stockAfter,
+        ...(item.isPartnerStockMenu ? { stockBusinessDate: businessDate } : {}),
+        updatedAt: createdAt, lastMovementId: item.movementRef.id
+      });
+      tx.create(item.movementRef, {
+        type: "sale", qty: item.qty, businessDate, menuId: item.menuId, menuName: item.name,
+        partnerId: item.partnerId, partnerName: item.partnerName, stockBefore: item.stockBefore,
+        stockAfter: item.stockAfter, transactionId: saleRef.id, transactionCode: code,
+        actorUid, actorName: cashierName, createdAt, branchId
+      });
+    }
+    for (const [partnerId, group] of partnerGroups.entries()) {
+      const grossTotal = group.total;
+      const kalapShare = Math.round(grossTotal * 0.20);
+      const netTotal = grossTotal - kalapShare;
+      tx.create(group.ref, {
+        partnerId, partnerName: group.partnerName, transactionId: saleRef.id, transactionCode: code,
+        total: grossTotal, grossTotal, kalapShare, netTotal, commissionRate: 0.20,
+        qty: group.qty, items: group.items, paymentMethod, businessDate, createdAt,
+        status: "recorded", branchId
+      });
+    }
+    tx.create(cashflowRef, {
+      type: isOperational ? "expense" : "income", amount: total,
+      category: isOperational ? "Operasional" : "Penjualan",
+      note: isOperational ? `Operasional: ${operationalNote} · Penjualan ${code}` : `Penjualan ${code}`,
+      source: isOperational ? "operational_sale" : "sale", transactionId: saleRef.id,
+      transactionCode: code, status: "posted", createdAt, createdBy: actorUid,
+      createdByName: cashierName, branchId
+    });
+    return {
+      transactionId: saleRef.id, transactionCode: code, total, paymentMethod,
+      payerType: isOperational ? "kalap" : "customer", operationalNote: isOperational ? operationalNote : null,
+      amountReceived, changeAmount, cashierName, createdAt: transactionDate,
+      items: prepared.map(item => ({ name: item.name, price: item.price, qty: item.qty, subtotal: item.subtotal }))
+    };
+  });
+};
+
+// Edit batch stok SPV: tidak melakukan rollover seluruh katalog. Saldo harian menu
+// mitra dihitung dari ledger untuk satu menu saja bila tanggal saldo belum selaras.
+const processSpvEditDailyStockMovement = async (actorUidInput, payloadInput) => {
+  const actorUid = String(actorUidInput || "").trim();
+  let phase = "memverifikasi akun SPV";
+  if (!actorUid) throw new HttpsError("unauthenticated", "Silakan login kembali.", { phase });
+  try {
+    const { FieldValue } = require("firebase-admin/firestore");
+    const payload = payloadInput && typeof payloadInput === "object" ? payloadInput : {};
+    const actorRef = db.collection("users").doc(actorUid);
+    const actorSnap = await actorRef.get();
+    const actor = actorSnap.exists ? actorSnap.data() : null;
+    if (!actor || actor.active !== true || actor.role !== "spv") {
+      throw new HttpsError("permission-denied", "Akun tidak memiliki izin mengedit batch stok.", { phase });
+    }
+    const branchId = String(actor.branchId || "").trim();
+    const suppliedBranchId = String(payload.branchId || "").trim();
+    if (!branchId || (suppliedBranchId && suppliedBranchId !== branchId)) {
+      throw new HttpsError("permission-denied", "SPV hanya dapat mengedit stok pada cabang yang ditugaskan.", { phase: "memvalidasi cabang SPV" });
+    }
+    const branchRef = db.collection("branches").doc(branchId);
+    const branchSnap = await branchRef.get();
+    if (!branchSnap.exists || branchSnap.data()?.active !== true) {
+      throw new HttpsError("failed-precondition", "Cabang SPV tidak ditemukan atau sudah dinonaktifkan.", { phase: "memvalidasi cabang aktif" });
+    }
+
+    const movementId = String(payload.movementId || "").trim();
+    const nextQty = Number(payload.qty);
+    const note = String(payload.note || "").trim().slice(0, 160);
+    if (!movementId || !Number.isSafeInteger(nextQty) || nextQty < 1 || nextQty > 100000) {
+      throw new HttpsError("invalid-argument", "Jumlah stok tidak valid.", { phase: "memvalidasi jumlah batch" });
+    }
+    const movementRef = db.collection("stockMovements").doc(movementId);
+    const firstMovementSnap = await movementRef.get();
+    if (!firstMovementSnap.exists) throw new HttpsError("not-found", "Batch stok tidak ditemukan.", { phase: "memeriksa batch stok" });
+    const firstMovement = firstMovementSnap.data();
+    const movementBranchId = String(firstMovement.branchId || "cabang-1").trim();
+    if (movementBranchId !== branchId) {
+      throw new HttpsError("permission-denied", "Batch stok bukan milik cabang yang ditugaskan kepada akun SPV.", { phase: "memvalidasi kepemilikan batch" });
+    }
+    if (firstMovement.type !== "in" || firstMovement.voided === true || firstMovement.hiddenFromDaily === true) {
+      throw new HttpsError("failed-precondition", "Hanya batch stok masuk yang masih aktif yang dapat diedit.", { phase: "memvalidasi status batch" });
+    }
+    const businessDate = getJakartaDateKey(new Date());
+    const movementDate = getMovementDateKeyServer(firstMovement);
+    if (firstMovement.scheduledForFuture === true && movementDate !== businessDate) {
+      throw new HttpsError("failed-precondition", "Stok terjadwal baru dapat diedit saat tanggal jadwalnya dimulai.", { phase: "memvalidasi tanggal batch" });
+    }
+    const menuId = String(firstMovement.menuId || "").trim();
+    if (!menuId) throw new HttpsError("failed-precondition", "Batch stok tidak memiliki referensi menu.", { phase: "memvalidasi menu" });
+    const menuRef = db.collection("menus").doc(menuId);
+    const firstMenuSnap = await menuRef.get();
+    if (!firstMenuSnap.exists) throw new HttpsError("not-found", "Menu sudah tidak aktif di katalog. Batch ini tidak dapat diedit.", { phase: "memeriksa menu" });
+    const firstMenu = firstMenuSnap.data();
+    const menuBranchId = String(firstMenu.branchId || "cabang-1").trim();
+    if (menuBranchId !== branchId) {
+      throw new HttpsError("permission-denied", "Menu sumber bukan milik cabang yang ditugaskan kepada SPV.", { phase: "memvalidasi kepemilikan menu" });
+    }
+    const partnerMenu = isPartnerStockMenuServer(firstMenu);
+    if (partnerMenu && movementDate !== businessDate) {
+      throw new HttpsError("failed-precondition", "Batch stok dari hari sebelumnya hanya dapat dilihat sebagai riwayat dan tidak dapat mengubah stok hari ini.", { phase: "memvalidasi tanggal stok mitra" });
+    }
+    const requestId = String(firstMovement.requestId || "").trim();
+    const requestRef = requestId ? db.collection("stockRequests").doc(requestId) : null;
+    if (requestId) {
+      const correctionQuery = db.collection("stockRequests").where("baseRequestId", "==", requestId).limit(1);
+      const correctionSnap = await correctionQuery.get();
+      if (!correctionSnap.empty) {
+        throw new HttpsError("failed-precondition", "Batch ini sudah memiliki riwayat koreksi mitra. Gunakan alur koreksi pada pengajuan mitra agar jejak batch tetap utuh.", { phase: "memeriksa riwayat koreksi" });
+      }
+    }
+
+    let preparedLedgerRows = null;
+    if (partnerMenu && String(firstMenu.stockBusinessDate || "") !== businessDate) {
+      phase = "membaca ledger untuk menu yang diedit";
+      preparedLedgerRows = await readMenuMovementLedgerServer(branchId, menuId, businessDate);
+    }
+    const getTimestampMs = value => {
+      if (!value) return null;
+      const date = typeof value.toDate === "function" ? value.toDate() : new Date(value);
+      return Number.isNaN(date.getTime()) ? null : date.getTime();
+    };
+    const preflightVersion = {
+      stock: Number(firstMenu.stock || 0),
+      stockBusinessDate: String(firstMenu.stockBusinessDate || ""),
+      lastMovementId: String(firstMenu.lastMovementId || ""),
+      updatedAtMs: getTimestampMs(firstMenu.updatedAt)
+    };
+    const closingId = branchId === "cabang-1" ? businessDate : `${branchId}__${businessDate}`;
+    const closingRef = db.collection("dailyClosings").doc(closingId);
+    const lockRef = db.collection("stockRequestLocks").doc(menuId);
+    const adjustmentRef = db.collection("stockMovements").doc();
+    phase = "memvalidasi batch, saldo, dan status closing";
+
+    const result = await db.runTransaction(async tx => {
+      const [actorCheckSnap, branchCheckSnap, movementSnap, menuSnap, closingSnap, lockSnap] = await Promise.all([
+        tx.get(actorRef), tx.get(branchRef), tx.get(movementRef), tx.get(menuRef), tx.get(closingRef), tx.get(lockRef)
+      ]);
+      const currentActor = actorCheckSnap.exists ? actorCheckSnap.data() : null;
+      if (!currentActor || currentActor.active !== true || currentActor.role !== "spv"
+        || String(currentActor.branchId || "").trim() !== branchId) {
+        throw new HttpsError("permission-denied", "Profil SPV atau penempatan cabang berubah. Silakan login kembali.", { phase: "memverifikasi ulang profil SPV" });
+      }
+      if (!branchCheckSnap.exists || branchCheckSnap.data()?.active !== true) {
+        throw new HttpsError("failed-precondition", "Cabang sudah tidak aktif.", { phase: "memverifikasi ulang cabang" });
+      }
+      if (!movementSnap.exists) throw new HttpsError("not-found", "Batch stok tidak ditemukan.", { phase });
+      const movement = movementSnap.data();
+      if (movement.type !== "in" || movement.voided === true || movement.hiddenFromDaily === true) {
+        throw new HttpsError("failed-precondition", "Hanya batch stok masuk yang masih aktif yang dapat diedit.", { phase });
+      }
+      if (String(movement.branchId || "cabang-1").trim() !== branchId || String(movement.menuId || "") !== menuId) {
+        throw new HttpsError("permission-denied", "Batch stok berubah atau bukan milik cabang ini.", { phase });
+      }
+      if (!menuSnap.exists) throw new HttpsError("not-found", "Menu sudah tidak aktif di katalog. Batch ini tidak dapat diedit.", { phase });
+      const menu = menuSnap.data();
+      if (String(menu.branchId || "cabang-1").trim() !== branchId) {
+        throw new HttpsError("permission-denied", "Menu sumber bukan milik cabang SPV ini.", { phase });
+      }
+      if (Number(menu.stock || 0) !== preflightVersion.stock
+        || String(menu.stockBusinessDate || "") !== preflightVersion.stockBusinessDate
+        || String(menu.lastMovementId || "") !== preflightVersion.lastMovementId
+        || getTimestampMs(menu.updatedAt) !== preflightVersion.updatedAtMs) {
+        throw new HttpsError("aborted", "Saldo menu berubah ketika data stok dibaca. Silakan tekan Simpan kembali.", { phase: "memvalidasi ulang saldo menu" });
+      }
+      const closingStatus = closingSnap.exists ? String(closingSnap.data()?.status || "") : "open";
+      if (["closing", "closed", "reopening"].includes(closingStatus)) {
+        throw new HttpsError("failed-precondition", "Closing harian sudah dilakukan. Stok hari ini tidak dapat diedit lagi.", { phase: "memeriksa status closing" });
+      }
+      if (lockSnap.exists) {
+        throw new HttpsError("failed-precondition", "Menu sedang memiliki pengajuan stok yang menunggu keputusan. Selesaikan pengajuan tersebut sebelum mengedit batch.", { phase: "memeriksa pengunci pengajuan" });
+      }
+      let requestSnap = null;
+      let requestData = null;
+      if (requestRef) {
+        requestSnap = await tx.get(requestRef);
+        requestData = requestSnap.exists ? requestSnap.data() : null;
+        if (!requestData || requestData.status !== "received" || requestData.movementId !== movementId) {
+          throw new HttpsError("failed-precondition", "Data pengajuan yang terhubung dengan batch ini tidak cocok.", { phase: "memvalidasi pengajuan terkait" });
+        }
+        if (requestData.latestAdjustmentRequestId) {
+          throw new HttpsError("failed-precondition", "Batch ini sudah memiliki riwayat koreksi dan tidak dapat diedit langsung.", { phase: "memvalidasi riwayat koreksi" });
+        }
+      }
+      if (movement.scheduledForFuture === true && getMovementDateKeyServer(movement) !== businessDate) {
+        throw new HttpsError("failed-precondition", "Stok terjadwal baru dapat diedit saat tanggal jadwalnya dimulai.", { phase: "memvalidasi tanggal batch" });
+      }
+      if (isPartnerStockMenuServer(menu) && getMovementDateKeyServer(movement) !== businessDate) {
+        throw new HttpsError("failed-precondition", "Batch stok mitra dari hari sebelumnya tidak dapat mengubah saldo hari ini.", { phase: "memvalidasi tanggal stok mitra" });
+      }
+      const oldQty = Number(movement.editedQty || movement.qty || 0);
+      if (!Number.isSafeInteger(oldQty) || oldQty < 1) {
+        throw new HttpsError("failed-precondition", "Jumlah batch stok tidak valid.", { phase: "memvalidasi jumlah lama" });
+      }
+      const delta = nextQty - oldQty;
+      let stockBefore;
+      if (isPartnerStockMenuServer(menu) && String(menu.stockBusinessDate || "") !== businessDate) {
+        if (!Array.isArray(preparedLedgerRows)) {
+          throw new HttpsError("aborted", "Ledger stok menu belum dapat dibaca. Silakan coba kembali.", { phase: "membaca ledger stok menu" });
+        }
+        stockBefore = preparedLedgerRows.reduce((sum, row) => {
+          const movementDelta = getMovementDeltaServer(row);
+          if (!Number.isSafeInteger(movementDelta) || !Number.isSafeInteger(sum + movementDelta)) {
+            throw new HttpsError("failed-precondition", "Catatan ledger menu memiliki jumlah tidak valid.", { phase: "menghitung saldo ledger" });
+          }
+          return sum + movementDelta;
+        }, 0);
+        stockBefore = Math.max(0, stockBefore);
+      } else {
+        stockBefore = Math.max(0, Number(menu.stock || 0));
+      }
+      const stockAfter = stockBefore + delta;
+      if (!Number.isSafeInteger(stockAfter) || stockAfter < 0) {
+        throw new HttpsError("failed-precondition", `Stok yang tersedia hanya ${stockBefore} unit. Jumlah baru tidak dapat diterapkan karena akan membuat saldo stok negatif.`, { phase: "memvalidasi saldo setelah edit" });
+      }
+      const now = FieldValue.serverTimestamp();
+      const alignPartnerMenu = isPartnerStockMenuServer(menu) && String(menu.stockBusinessDate || "") !== businessDate;
+      if (delta !== 0 || alignPartnerMenu) {
+        tx.update(menuRef, {
+          stock: stockAfter,
+          ...(isPartnerStockMenuServer(menu) ? { stockBusinessDate: businessDate } : {}),
+          updatedAt: now,
+          ...(delta !== 0 ? { lastMovementId: adjustmentRef.id } : {})
+        });
+      }
+      if (delta !== 0) {
+        tx.create(adjustmentRef, {
+          type: "adjustment", qty: Math.abs(delta), adjustmentDelta: delta, businessDate,
+          changeType: delta > 0 ? "ditambah" : "dikurang",
+          menuId, menuName: movement.menuName || menu.name || "Menu",
+          partnerId: movement.partnerId || menu.partnerId || null,
+          partnerName: movement.partnerName || menu.partnerName || "—",
+          stockBefore, stockAfter,
+          note: note || `Edit jumlah batch stok ${oldQty} menjadi ${nextQty} unit`,
+          source: "stock_daily_edit", sourceMovementId: movementId, requestId: movement.requestId || null,
+          actorUid, actorName: String(currentActor.displayName || currentActor.email || "SPV"),
+          createdAt: now, branchId
+        });
+      }
+      tx.update(movementRef, {
+        editedQty: nextQty, editedFromQty: oldQty, editedAt: now,
+        editedBy: actorUid, editedByName: String(currentActor.displayName || currentActor.email || "SPV"),
+        editNote: note || "Jumlah batch stok diperbarui."
+      });
+      if (requestRef && requestData) {
+        tx.update(requestRef, {
+          qty: nextQty, previousQty: Number(requestData.qty || oldQty), receivedQty: nextQty,
+          editedAt: now, editedBy: actorUid,
+          editedByName: String(currentActor.displayName || currentActor.email || "SPV"),
+          editNote: note || "Jumlah batch stok diperbarui."
+        });
+      }
+      return {
+        movementId, oldQty, nextQty, delta, stockBefore, stockAfter,
+        adjustmentMovementId: delta !== 0 ? adjustmentRef.id : null,
+        menuAligned: alignPartnerMenu,
+        menuId, menuName: String(menu.name || movement.menuName || "Menu"), businessDate, requestId: requestId || null
+      };
+    });
+    return result;
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    const sourceCode = String(error?.code || "unknown");
+    const sourceMessage = String(error?.message || "unknown").replace(/\s+/g, " ").slice(0, 300);
+    console.error("Cloud Function edit stok SPV gagal.", { actorUid, phase, code: sourceCode, message: sourceMessage, stack: error?.stack || null });
+    throw new HttpsError("internal", "Edit stok gagal disimpan oleh server.", { phase, sourceCode, sourceMessage });
+  }
+};
+
+const authenticatedStaffHttp = (functionName, processor, fallbackMessage) => onRequest(
+  { ...receiveStockFunctionOptions, cors: true, invoker: "public" },
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (req.method === "GET") {
+      return res.status(200).json({ ok: true, function: functionName, region: "asia-southeast2" });
+    }
+    if (req.method !== "POST") {
+      return res.status(405).json({ error: { status: "invalid-argument", message: "Metode HTTP tidak didukung." } });
+    }
+    try {
+      const authorization = String(req.get("authorization") || "");
+      const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
+      if (!tokenMatch) throw new HttpsError("unauthenticated", "Sesi login tidak ditemukan. Silakan login kembali.");
+      let decodedToken;
+      try { decodedToken = await auth.verifyIdToken(tokenMatch[1]); }
+      catch (_) { throw new HttpsError("unauthenticated", "Sesi login tidak valid atau sudah berakhir. Silakan login kembali."); }
+      const requestBody = req.body && typeof req.body === "object" ? req.body : {};
+      const payload = requestBody.data && typeof requestBody.data === "object" ? requestBody.data : requestBody;
+      const result = await processor(decodedToken.uid, payload);
+      return res.status(200).json({ data: result });
+    } catch (error) {
+      const code = error instanceof HttpsError ? error.code : "internal";
+      const statusByCode = {
+        "invalid-argument": 400, "unauthenticated": 401, "permission-denied": 403,
+        "not-found": 404, "already-exists": 409, "failed-precondition": 409,
+        "aborted": 409, "resource-exhausted": 429, "unavailable": 503,
+        "deadline-exceeded": 504, "internal": 500
+      };
+      const httpStatus = statusByCode[code] || 500;
+      const message = error instanceof HttpsError ? error.message : fallbackMessage;
+      const details = error instanceof HttpsError && error.details ? error.details : null;
+      console.error(`HTTP ${functionName} gagal.`, { code, message, details, stack: error?.stack || null });
+      return res.status(httpStatus).json({ error: { status: code, message, details } });
+    }
+  }
+);
+
+exports.createSaleHttp = authenticatedStaffHttp(
+  "createSaleHttp", processSpvCreateSale, "Transaksi POS gagal diproses oleh server."
+);
+exports.editDailyStockMovementHttp = authenticatedStaffHttp(
+  "editDailyStockMovementHttp", processSpvEditDailyStockMovement, "Edit stok gagal diproses oleh server."
+);
 
 // Endpoint pengajuan cetak stiker Mitra. Penyimpanan dilakukan melalui Admin SDK
 // setelah server memverifikasi akun, kepemilikan menu, status menu, dan jumlah.
