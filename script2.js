@@ -1090,18 +1090,18 @@ async function deleteDailyStockMovementAsSuperadmin(movementId, actorUid, actorN
   }
 }
 
-async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "spv"]) {
+async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "spv"], forceRefresh = false) {
   if (!actorUid) throw new Error("Sesi akun tidak ditemukan. Silakan login kembali.");
-  const cached = liveStaffProfileVerificationCache.get(actorUid);
+  const cached = forceRefresh ? null : liveStaffProfileVerificationCache.get(actorUid);
   let liveProfile;
   if (cached && Date.now() - cached.checkedAt < LIVE_STAFF_PROFILE_CACHE_MS) {
     liveProfile = cached.profile;
   } else {
     const snapshot = await getDocFromServer(doc(db, "users", actorUid));
     if (!snapshot.exists()) throw new Error("Profil akun tidak ditemukan di Firestore. Periksa dokumen users/{UID}.");
-    liveProfile = snapshot.data();
+    liveProfile = { uid: actorUid, ...snapshot.data() };
     liveStaffProfileVerificationCache.set(actorUid, {
-      profile: { uid: actorUid, ...liveProfile },
+      profile: liveProfile,
       checkedAt: Date.now()
     });
   }
@@ -1109,12 +1109,33 @@ async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "s
     liveStaffProfileVerificationCache.delete(actorUid);
     throw new Error("Profil Firestore tidak aktif: users/{UID}.active harus bernilai boolean true.");
   }
-  if (!allowedRoles.includes(String(liveProfile.role || ""))) {
-    throw new Error(`Role profil Firestore tidak sesuai. Ditemukan: ${String(liveProfile.role || "kosong")}. Diizinkan: ${allowedRoles.join(" / ")}.`);
+  const liveRole = String(liveProfile.role || "");
+  if (!allowedRoles.includes(liveRole)) {
+    liveStaffProfileVerificationCache.delete(actorUid);
+    throw new Error(`Role profil Firestore tidak sesuai. Ditemukan: ${liveRole || "kosong"}. Diizinkan: ${allowedRoles.join(" / ")}.`);
   }
-  if (profile?.uid !== actorUid || profile?.role !== liveProfile.role || profile?.active !== true
+  // SPV/Kasir harus memakai branchId terbaru yang benar-benar terdaftar dan aktif.
+  // Pengecekan ini dilakukan sebelum membuat dokumen transaksi/pergerakan agar
+  // branchId lokal tidak berbeda dengan branchId yang dipakai Firestore Rules.
+  if (["spv", "cashier"].includes(liveRole)) {
+    const branchId = String(liveProfile.branchId || "").trim();
+    if (!branchId) {
+      liveStaffProfileVerificationCache.delete(actorUid);
+      throw new Error("Akun SPV/Kasir belum memiliki branchId di profil Firestore. Hubungi Superadmin untuk menetapkan cabang.");
+    }
+    const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
+    if (!branchSnap.exists() || branchSnap.data()?.active !== true) {
+      liveStaffProfileVerificationCache.delete(actorUid);
+      throw new Error("Cabang pada profil SPV/Kasir tidak ditemukan atau sudah tidak aktif. Periksa penempatan cabang akun.");
+    }
+    liveProfile.branchName = String(branchSnap.data()?.name || liveProfile.branchName || "");
+  }
+  if (profile?.uid !== actorUid || profile?.role !== liveRole || profile?.active !== true
     || String(profile?.branchId || "") !== String(liveProfile.branchId || "")) {
-    profile = { uid: actorUid, ...liveProfile };
+    profile = { ...liveProfile, uid: actorUid };
+  } else if (forceRefresh) {
+    // Segarkan field profil lain juga, tetapi jangan menimpa identitas sesi yang aktif.
+    profile = { ...profile, ...liveProfile, uid: actorUid };
   }
   return profile;
 }
@@ -1354,6 +1375,9 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "createSale") {
+    // Profil di cache login dapat tertinggal setelah penempatan cabang diubah.
+    // Ambil profil terbaru dari server sebelum membuat dokumen cabang POS.
+    await verifyLiveStaffProfile(actorUid, ["superadmin", "spv", "cashier"], true);
     requireRole("superadmin", "spv", "cashier");
     const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
     if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
@@ -2228,10 +2252,13 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "editDailyStockMovement") {
+    // Segarkan role dan cabang sebelum memilih jalur SPV/Superadmin. Ini mencegah
+    // sesi cache lama mengarahkan operasi ke pemeriksaan izin yang keliru.
+    await verifyLiveStaffProfile(actorUid, ["superadmin", "spv"], true);
     if (profile?.role === "superadmin") {
       return editDailyStockMovementAsSuperadmin(payload, actorUid, actorName);
     }
-    requireRole("superadmin", "spv");
+    requireRole("spv");
     const movementId = String(payload.movementId || "").trim();
     const nextQty = Number(payload.qty);
     const note = String(payload.note || "").trim().slice(0, 160);
