@@ -1433,6 +1433,10 @@ const RECEIVE_STOCK_HTTP_URL =
   `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveStockHttp`;
 const RECEIVE_MANUAL_STOCK_HTTP_URL =
   `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveManualStockHttp`;
+const CREATE_SALE_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/createSaleHttp`;
+const EDIT_DAILY_STOCK_MOVEMENT_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/editDailyStockMovementHttp`;
 const PARTNER_STICKER_REQUEST_HTTP_URL =
   `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/createPartnerStickerRequestHttp`;
 
@@ -2664,6 +2668,16 @@ async function callApi(name, payload = {}) {
 
   if (name === "createSale") {
     requireRole("superadmin", "spv", "cashier");
+    // Checkout SPV wajib melalui Cloud Function agar seluruh perubahan transaksi,
+    // stok, pergerakan, penjualan mitra, dan kas disimpan atomik oleh Admin SDK.
+    if (profile?.role === "spv") {
+      return callReceiveStockHttp(
+        { ...payload, branchId: effectiveBranchId() || payload.branchId || null },
+        "memvalidasi dan menyimpan transaksi POS SPV",
+        CREATE_SALE_HTTP_URL,
+        "createSaleHttp"
+      );
+    }
     const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
     if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
     const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
@@ -3182,6 +3196,16 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "editDailyStockMovement") {
+    // Edit batch SPV diproses di server, sehingga tidak menulis langsung ke
+    // menus/stockMovements/stockRequests melalui Firestore Rules dari browser.
+    if (profile?.role === "spv") {
+      return callReceiveStockHttp(
+        { ...payload, branchId: effectiveBranchId() || payload.branchId || null },
+        "memvalidasi dan menyimpan edit stok SPV",
+        EDIT_DAILY_STOCK_MOVEMENT_HTTP_URL,
+        "editDailyStockMovementHttp"
+      );
+    }
     if (profile?.role === "superadmin") {
       return editDailyStockMovementAsSuperadmin(payload, actorUid, actorName);
     }
@@ -11006,7 +11030,7 @@ window.addEventListener("appinstalled",()=>{$("#install-app-btn")?.classList.add
 if("serviceWorker" in navigator && (location.protocol==="https:" || location.hostname==="localhost")){
   window.addEventListener("load", async ()=>{
     try {
-      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.11", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("./service-worker.js?v=2.4.12", { updateViaCache: "none" });
       // Ask Chrome to check the new shell immediately; the WebAPK manifest itself
       // is refreshed separately by Chrome's Android WebAPK updater.
       await registration.update().catch(()=>{});
