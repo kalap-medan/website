@@ -31,6 +31,12 @@ const firebaseConfig = {
 const RECEIVE_STOCK_HTTP_REGION = "asia-southeast2";
 const RECEIVE_STOCK_HTTP_URL =
   `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveStockHttp`;
+const RECEIVE_MANUAL_STOCK_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/receiveManualStockHttp`;
+const EDIT_DAILY_STOCK_MOVEMENT_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/editDailyStockMovementHttp`;
+const CREATE_SALE_HTTP_URL =
+  `https://${RECEIVE_STOCK_HTTP_REGION}-${firebaseConfig.projectId}.cloudfunctions.net/createSaleHttp`;
 
 // Perbaikan: jangan membandingkan config dengan nilai project tertentu.
 // Konfigurasi yang valid adalah config yang terisi dan bukan placeholder.
@@ -1090,18 +1096,18 @@ async function deleteDailyStockMovementAsSuperadmin(movementId, actorUid, actorN
   }
 }
 
-async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "spv"], forceRefresh = false) {
+async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "spv"]) {
   if (!actorUid) throw new Error("Sesi akun tidak ditemukan. Silakan login kembali.");
-  const cached = forceRefresh ? null : liveStaffProfileVerificationCache.get(actorUid);
+  const cached = liveStaffProfileVerificationCache.get(actorUid);
   let liveProfile;
   if (cached && Date.now() - cached.checkedAt < LIVE_STAFF_PROFILE_CACHE_MS) {
     liveProfile = cached.profile;
   } else {
     const snapshot = await getDocFromServer(doc(db, "users", actorUid));
     if (!snapshot.exists()) throw new Error("Profil akun tidak ditemukan di Firestore. Periksa dokumen users/{UID}.");
-    liveProfile = { uid: actorUid, ...snapshot.data() };
+    liveProfile = snapshot.data();
     liveStaffProfileVerificationCache.set(actorUid, {
-      profile: liveProfile,
+      profile: { uid: actorUid, ...liveProfile },
       checkedAt: Date.now()
     });
   }
@@ -1109,33 +1115,12 @@ async function verifyLiveStaffProfile(actorUid, allowedRoles = ["superadmin", "s
     liveStaffProfileVerificationCache.delete(actorUid);
     throw new Error("Profil Firestore tidak aktif: users/{UID}.active harus bernilai boolean true.");
   }
-  const liveRole = String(liveProfile.role || "");
-  if (!allowedRoles.includes(liveRole)) {
-    liveStaffProfileVerificationCache.delete(actorUid);
-    throw new Error(`Role profil Firestore tidak sesuai. Ditemukan: ${liveRole || "kosong"}. Diizinkan: ${allowedRoles.join(" / ")}.`);
+  if (!allowedRoles.includes(String(liveProfile.role || ""))) {
+    throw new Error(`Role profil Firestore tidak sesuai. Ditemukan: ${String(liveProfile.role || "kosong")}. Diizinkan: ${allowedRoles.join(" / ")}.`);
   }
-  // SPV/Kasir harus memakai branchId terbaru yang benar-benar terdaftar dan aktif.
-  // Pengecekan ini dilakukan sebelum membuat dokumen transaksi/pergerakan agar
-  // branchId lokal tidak berbeda dengan branchId yang dipakai Firestore Rules.
-  if (["spv", "cashier"].includes(liveRole)) {
-    const branchId = String(liveProfile.branchId || "").trim();
-    if (!branchId) {
-      liveStaffProfileVerificationCache.delete(actorUid);
-      throw new Error("Akun SPV/Kasir belum memiliki branchId di profil Firestore. Hubungi Superadmin untuk menetapkan cabang.");
-    }
-    const branchSnap = await getDocFromServer(doc(db, "branches", branchId));
-    if (!branchSnap.exists() || branchSnap.data()?.active !== true) {
-      liveStaffProfileVerificationCache.delete(actorUid);
-      throw new Error("Cabang pada profil SPV/Kasir tidak ditemukan atau sudah tidak aktif. Periksa penempatan cabang akun.");
-    }
-    liveProfile.branchName = String(branchSnap.data()?.name || liveProfile.branchName || "");
-  }
-  if (profile?.uid !== actorUid || profile?.role !== liveRole || profile?.active !== true
+  if (profile?.uid !== actorUid || profile?.role !== liveProfile.role || profile?.active !== true
     || String(profile?.branchId || "") !== String(liveProfile.branchId || "")) {
-    profile = { ...liveProfile, uid: actorUid };
-  } else if (forceRefresh) {
-    // Segarkan field profil lain juga, tetapi jangan menimpa identitas sesi yang aktif.
-    profile = { ...profile, ...liveProfile, uid: actorUid };
+    profile = { uid: actorUid, ...liveProfile };
   }
   return profile;
 }
@@ -1175,8 +1160,60 @@ function menuQrPayload(menu) {
   return /^\d{12}$/.test(stored) ? stored : compactLegacyMenuBarcode(menu);
 }
 
-// Semua operasi tulis dilakukan langsung ke Cloud Firestore.
-// Firestore Security Rules tetap menjadi pemeriksaan akses utama di server.
+// Operasi penting SPV dijalankan melalui Cloud Functions dengan ID token Firebase.
+// Server memverifikasi ulang role/cabang dan melakukan seluruh penulisan secara atomik.
+async function callAuthenticatedHttpFunction(url, payload, phaseLabel, actionLabel) {
+  if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000);
+  let response;
+  try {
+    const idToken = await currentUser.getIdToken();
+    response = await fetch(url, {
+      method: "POST", mode: "cors", credentials: "omit",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${idToken}` },
+      body: JSON.stringify({ data: payload }), signal: controller.signal
+    });
+  } catch (fetchError) {
+    const detail = fetchError?.name === "AbortError"
+      ? `Permintaan ${actionLabel} melewati batas 60 detik.`
+      : `Browser tidak menerima respons server ${actionLabel} (${fetchError?.message || "Failed to fetch"}). Periksa koneksi dan deployment Cloud Functions.`;
+    const error = new Error(detail);
+    error.code = "functions/unavailable";
+    error.kalapStockPhase = phaseLabel;
+    error.cause = fetchError;
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  const responseText = await response.text();
+  let responseBody = null;
+  try { responseBody = responseText ? JSON.parse(responseText) : null; } catch (_) {}
+  if (!response.ok) {
+    const serverError = responseBody?.error || {};
+    const baseMessage = serverError.message || (response.status === 404
+      ? `Endpoint ${actionLabel} belum ditemukan. Deploy Cloud Functions terbaru terlebih dahulu.`
+      : `Server ${actionLabel} mengembalikan HTTP ${response.status}.`);
+    const sourceMessage = String(serverError.details?.sourceMessage || "").trim();
+    const error = new Error(sourceMessage
+      ? `${baseMessage} Detail teknis server: ${sourceMessage.slice(0, 220)}`
+      : baseMessage);
+    error.code = `functions/${serverError.status || (response.status >= 500 ? "internal" : "unknown")}`;
+    error.details = serverError.details || {};
+    error.kalapStockPhase = error.details?.phase || phaseLabel;
+    throw error;
+  }
+  if (!responseBody || !responseBody.data || typeof responseBody.data !== "object") {
+    const error = new Error(`Server merespons, tetapi format hasil ${actionLabel} tidak sesuai.`);
+    error.code = "functions/internal";
+    error.kalapStockPhase = `membaca respons server ${actionLabel}`;
+    throw error;
+  }
+  return responseBody.data;
+}
+
+// Firestore Security Rules tetap menjadi pemeriksaan untuk operasi klien lainnya.
 async function callApi(name, payload = {}) {
   const actorUid = currentUser?.uid;
   const actorName = profile?.displayName || profile?.email || "Pengguna";
@@ -1375,10 +1412,15 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "createSale") {
-    // Profil di cache login dapat tertinggal setelah penempatan cabang diubah.
-    // Ambil profil terbaru dari server sebelum membuat dokumen cabang POS.
-    await verifyLiveStaffProfile(actorUid, ["superadmin", "spv", "cashier"], true);
     requireRole("superadmin", "spv", "cashier");
+    if (profile?.role === "spv") {
+      return callAuthenticatedHttpFunction(
+        CREATE_SALE_HTTP_URL,
+        { ...payload, branchId: effectiveBranchId() || payload.branchId || null },
+        "memvalidasi dan menyimpan transaksi POS",
+        "transaksi POS SPV"
+      );
+    }
     const paymentMethod = String(payload.paymentMethod || "cash").toLowerCase();
     if (!["cash", "qris", "transfer", "kalap_operational"].includes(paymentMethod)) throw new Error("Metode pembayaran tidak valid.");
     const operationalNote = String(payload.operationalNote || "").trim().slice(0, 120);
@@ -1599,6 +1641,14 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "receiveStock") {
+    if (!payload.requestId) {
+      return callAuthenticatedHttpFunction(
+        RECEIVE_MANUAL_STOCK_HTTP_URL,
+        { ...payload, branchId: effectiveBranchId() || payload.branchId || null },
+        "memvalidasi dan menyimpan input stok manual",
+        "input stok manual"
+      );
+    }
     if (payload.requestId) {
       if (!currentUser?.getIdToken) throw new Error("Sesi login tidak tersedia. Silakan login kembali.");
       const requestPayload = {
@@ -2252,13 +2302,18 @@ async function callApi(name, payload = {}) {
   }
 
   if (name === "editDailyStockMovement") {
-    // Segarkan role dan cabang sebelum memilih jalur SPV/Superadmin. Ini mencegah
-    // sesi cache lama mengarahkan operasi ke pemeriksaan izin yang keliru.
-    await verifyLiveStaffProfile(actorUid, ["superadmin", "spv"], true);
+    if (profile?.role === "spv") {
+      return callAuthenticatedHttpFunction(
+        EDIT_DAILY_STOCK_MOVEMENT_HTTP_URL,
+        { ...payload, branchId: effectiveBranchId() || payload.branchId || null },
+        "memvalidasi dan menyimpan revisi stok",
+        "edit stok SPV"
+      );
+    }
     if (profile?.role === "superadmin") {
       return editDailyStockMovementAsSuperadmin(payload, actorUid, actorName);
     }
-    requireRole("spv");
+    requireRole("superadmin", "spv");
     const movementId = String(payload.movementId || "").trim();
     const nextQty = Number(payload.qty);
     const note = String(payload.note || "").trim().slice(0, 160);
@@ -9796,7 +9851,28 @@ async function openManualStockInputModal(event) {
     setBusy(button, true, "Menyimpan...");
     try {
       const result = await callApi("receiveStock", { menuId: menu.id, qty: Number(data.qty), note: data.note || "Input manual oleh Admin/SPV", businessDate });
+      const branchId = effectiveBranchId() || String(menu.branchId || "cabang-1");
+      menu.manualStockInputDates = [...new Set([...(Array.isArray(menu.manualStockInputDates) ? menu.manualStockInputDates : []), businessDate])].sort();
+      if (!result.scheduledForFuture) {
+        menu.stock = Number(result.stockAfter ?? menu.stock ?? 0);
+        if (isPartnerStockMenu(menu)) menu.stockBusinessDate = businessDate;
+        menu.updatedAt = new Date();
+        if (result.movementId) menu.lastMovementId = result.movementId;
+      }
+      if (result.movementId) {
+        store.dailyStockMovements = [{
+          id: result.movementId, type: "in", qty: Number(result.qty || data.qty),
+          businessDate, ...(result.scheduledForFuture ? { scheduledForFuture: true } : {}),
+          menuId: menu.id, menuName: result.menuName || menu.name,
+          partnerId: menu.partnerId || null, partnerName: menu.partnerName || "—",
+          stockBefore: Number(result.stockBefore || 0), stockAfter: Number(result.stockAfter || 0),
+          note: data.note || "Input manual oleh Admin/SPV", source: "manual", branchId,
+          requestId: null, actorUid: currentUser?.uid || null,
+          actorName: profile?.displayName || profile?.email || "Pengguna", createdAt: new Date()
+        }, ...store.dailyStockMovements.filter(row => row.id !== result.movementId)];
+      }
       close();
+      renderPage();
       if (result.scheduledForFuture) {
         toast(`Stok ${result.menuName} sebanyak ${integer(result.qty)} unit berhasil dijadwalkan untuk ${formatDate(dateFromKey(businessDate), { day: "numeric", month: "long", year: "numeric" })}. Stok tersedia saat tanggal tersebut dimulai.`, "success");
       } else {
@@ -9839,8 +9915,48 @@ function openDailyStockEditModal(movementId) {
     if (!Number.isInteger(qty) || qty < 1 || qty > 100000) return toast("Jumlah stok harus antara 1 sampai 100.000.", "error");
     setBusy(button, true, "Menyimpan...");
     try {
-      await callApi("editDailyStockMovement", { movementId, qty, note: data.note });
+      const result = await callApi("editDailyStockMovement", { movementId, qty, note: data.note });
+      const currentMovement = store.dailyStockMovements.find(row => row.id === movementId) || movement;
+      currentMovement.editedQty = Number(result.nextQty ?? qty);
+      currentMovement.editedFromQty = Number(result.oldQty ?? currentMovement.qty ?? 0);
+      currentMovement.editedAt = new Date();
+      currentMovement.editedBy = currentUser?.uid || null;
+      currentMovement.editedByName = profile?.displayName || profile?.email || "SPV";
+      currentMovement.editNote = String(data.note || "Jumlah batch stok diperbarui.");
+      if (Number(result.delta || 0) !== 0 || result.menuAligned === true) {
+        const menu = store.menus.find(row => row.id === (result.menuId || currentMovement.menuId));
+        if (menu) {
+          menu.stock = Number(result.stockAfter ?? menu.stock ?? 0);
+          if (isPartnerStockMenu(menu)) menu.stockBusinessDate = result.businessDate || jakartaDateKey(new Date());
+          menu.updatedAt = new Date();
+          if (result.adjustmentMovementId) menu.lastMovementId = result.adjustmentMovementId;
+        }
+        if (result.adjustmentMovementId) {
+          store.dailyStockMovements = [{
+            id: result.adjustmentMovementId, type: "adjustment", qty: Math.abs(Number(result.delta)),
+            adjustmentDelta: Number(result.delta), businessDate: result.businessDate || jakartaDateKey(new Date()),
+            changeType: Number(result.delta) > 0 ? "ditambah" : "dikurang",
+            menuId: currentMovement.menuId, menuName: currentMovement.menuName || result.menuName || "Menu",
+            partnerId: currentMovement.partnerId || null, partnerName: currentMovement.partnerName || "—",
+            stockBefore: Number(result.stockBefore || 0), stockAfter: Number(result.stockAfter || 0),
+            note: String(data.note || `Edit jumlah batch stok menjadi ${qty} unit`),
+            source: "stock_daily_edit", sourceMovementId: movementId,
+            requestId: currentMovement.requestId || null, branchId: effectiveBranchId() || currentMovement.branchId || "cabang-1",
+            actorUid: currentUser?.uid || null, actorName: profile?.displayName || profile?.email || "SPV",
+            createdAt: new Date()
+          }, ...store.dailyStockMovements.filter(row => row.id !== result.adjustmentMovementId)];
+        }
+      }
+      if (currentMovement.requestId) {
+        const request = store.stockRequests.find(row => row.id === currentMovement.requestId);
+        if (request) {
+          request.qty = qty; request.receivedQty = qty; request.editedAt = new Date();
+          request.editedBy = currentUser?.uid || null; request.editedByName = profile?.displayName || profile?.email || "SPV";
+          request.editNote = String(data.note || "Jumlah batch stok diperbarui.");
+        }
+      }
       root.innerHTML = "";
+      renderPage();
       toast("Jumlah stok berhasil diperbarui dan selisihnya sudah disesuaikan ke saldo POS.", "success");
     } catch (error) { toast(friendlyError(error), "error"); }
     finally { setBusy(button, false); }
