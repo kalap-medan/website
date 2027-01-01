@@ -1312,6 +1312,39 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
   .operation-loading-spinner { animation-duration:1.8s; }
 }
 
+
+
+/* Indikator pembacaan data: ringan, non-blocking, berlaku untuk halaman dan modal. */
+.app-data-loading {
+  position:fixed; top:calc(env(safe-area-inset-top, 0px) + 88px); right:clamp(12px, 2.6vw, 30px);
+  z-index:110; display:flex; align-items:center; gap:9px; padding:9px 13px;
+  border:1px solid #f1dada; border-radius:999px; background:rgba(255,255,255,.97);
+  color:#a02e32; box-shadow:0 8px 24px rgba(92,28,28,.11); font-size:10px; font-weight:800;
+  opacity:0; transform:translateY(-6px); pointer-events:none;
+  transition:opacity .16s ease, transform .16s ease;
+}
+.app-data-loading.is-visible { opacity:1; transform:translateY(0); }
+.app-data-loading-spinner {
+  width:15px; height:15px; flex:0 0 15px; border:2px solid #f2d3d3;
+  border-top-color:#d71920; border-radius:50%; animation:kalap-data-spin .72s linear infinite;
+}
+@keyframes kalap-data-spin { to { transform:rotate(360deg); } }
+.topbar-branch {
+  display:inline-flex; align-items:center; gap:5px; width:max-content; max-width:min(55vw, 280px);
+  margin-top:5px; padding:3px 8px; border:1px solid #f2dede; border-radius:999px;
+  background:#fff8f7; color:#a33a3d; font-size:9px; line-height:1.3; font-weight:800;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.topbar-branch::before { content:""; width:5px; height:5px; flex:0 0 5px; border-radius:50%; background:#d71920; }
+@media (max-width: 600px) {
+  .app-data-loading { top:calc(env(safe-area-inset-top, 0px) + 74px); right:10px; padding:8px 11px; }
+  .topbar-branch { max-width:52vw; font-size:8px; padding:3px 7px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .app-data-loading-spinner { animation-duration:1.8s; }
+  .app-data-loading { transition:none; }
+}
+
 </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -1324,6 +1357,10 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <h2 id="operation-loading-title" class="operation-loading-title">Menyiapkan KALAP</h2>
       <p id="operation-loading-description" class="operation-loading-description">Menghubungkan layanan dan memeriksa akses akun.</p>
     </div>
+  </div>
+  <div id="app-data-loading" class="app-data-loading" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true">
+    <span class="app-data-loading-spinner" aria-hidden="true"></span>
+    <span>Sedang membaca data...</span>
   </div>
 
   <main id="login-screen" class="login-screen">
@@ -1381,7 +1418,7 @@ html[data-orientation="landscape"] .login-screen { min-height: 100dvh; }
       <header class="topbar">
         <div class="topbar-left">
           <button class="icon-btn mobile-menu-btn" id="mobile-menu-btn" aria-label="Buka menu" aria-expanded="false" title="Buka navigasi">☰</button>
-          <div><div class="breadcrumb">KALAP <span>/</span> <strong id="breadcrumb-current">Dashboard</strong></div><div class="topbar-date" id="topbar-date">Memuat tanggal...</div></div>
+          <div><div class="breadcrumb">KALAP <span>/</span> <strong id="breadcrumb-current">Dashboard</strong></div><div class="topbar-date" id="topbar-date">Memuat tanggal...</div><div id="topbar-branch" class="topbar-branch hidden" aria-label="Cabang akun"></div></div>
         </div>
         <div class="topbar-right">
           <button class="icon-btn install-app-btn hidden" id="install-app-btn" type="button" aria-label="Install KALAP" title="Install KALAP">⇩</button>
@@ -1408,9 +1445,122 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 import {
   getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection as firestoreCollection, collectionGroup, doc as firestoreDoc, getDoc, getDocFromCache, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, query as firestoreQuery, where,
-  orderBy, limit, Timestamp, addDoc as firestoreAddDoc, setDoc as firestoreSetDoc, updateDoc, deleteDoc, runTransaction, writeBatch, serverTimestamp
+  collection as firestoreCollection, collectionGroup, doc as firestoreDoc,
+  getDoc as firestoreGetDoc, getDocFromCache as firestoreGetDocFromCache,
+  getDocFromServer as firestoreGetDocFromServer, getDocs as firestoreGetDocs,
+  getDocsFromServer as firestoreGetDocsFromServer, onSnapshot as firestoreOnSnapshot,
+  query as firestoreQuery, where, orderBy, limit, Timestamp,
+  addDoc as firestoreAddDoc, setDoc as firestoreSetDoc, updateDoc, deleteDoc, runTransaction, writeBatch, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+
+
+// Indikator global untuk semua pembacaan data Firestore.
+// Tidak menghalangi klik pengguna; muncul hanya bila pembacaan melewati jeda singkat.
+const DATA_LOADING_SHOW_DELAY_MS = 65;
+const DATA_LOADING_MIN_VISIBLE_MS = 360;
+const DATA_LOADING_MAX_WAIT_MS = 20000;
+let activeDataReadCount = 0;
+let dataLoadingShowTimer = null;
+let dataLoadingHideTimer = null;
+let dataLoadingVisibleAt = 0;
+
+function beginDataLoading() {
+  let completed = false;
+  let safetyTimer = null;
+  activeDataReadCount += 1;
+  if (dataLoadingHideTimer) {
+    clearTimeout(dataLoadingHideTimer);
+    dataLoadingHideTimer = null;
+  }
+  if (activeDataReadCount === 1) {
+    dataLoadingShowTimer = setTimeout(() => {
+      dataLoadingShowTimer = null;
+      if (activeDataReadCount <= 0) return;
+      const indicator = document.getElementById("app-data-loading");
+      if (!indicator) return;
+      indicator.classList.add("is-visible");
+      indicator.setAttribute("aria-hidden", "false");
+      dataLoadingVisibleAt = Date.now();
+    }, DATA_LOADING_SHOW_DELAY_MS);
+  }
+
+  const finish = () => {
+    if (completed) return;
+    completed = true;
+    if (safetyTimer) clearTimeout(safetyTimer);
+    activeDataReadCount = Math.max(0, activeDataReadCount - 1);
+    if (activeDataReadCount > 0) return;
+
+    if (dataLoadingShowTimer) {
+      clearTimeout(dataLoadingShowTimer);
+      dataLoadingShowTimer = null;
+    }
+    const indicator = document.getElementById("app-data-loading");
+    if (!indicator || !indicator.classList.contains("is-visible")) return;
+    const elapsed = Date.now() - dataLoadingVisibleAt;
+    const remaining = Math.max(0, DATA_LOADING_MIN_VISIBLE_MS - elapsed);
+    dataLoadingHideTimer = setTimeout(() => {
+      dataLoadingHideTimer = null;
+      if (activeDataReadCount !== 0) return;
+      indicator.classList.remove("is-visible");
+      indicator.setAttribute("aria-hidden", "true");
+    }, remaining);
+  };
+
+  // Pengaman agar indikator tidak tertahan selamanya bila listener tidak memberi callback.
+  safetyTimer = setTimeout(finish, DATA_LOADING_MAX_WAIT_MS);
+  return finish;
+}
+
+function trackFirestoreRead(readOperation) {
+  const finish = beginDataLoading();
+  try {
+    return Promise.resolve(readOperation()).finally(finish);
+  } catch (error) {
+    finish();
+    throw error;
+  }
+}
+
+function getDoc(...args) { return trackFirestoreRead(() => firestoreGetDoc(...args)); }
+function getDocFromCache(...args) { return trackFirestoreRead(() => firestoreGetDocFromCache(...args)); }
+function getDocFromServer(...args) { return trackFirestoreRead(() => firestoreGetDocFromServer(...args)); }
+function getDocs(...args) { return trackFirestoreRead(() => firestoreGetDocs(...args)); }
+function getDocsFromServer(...args) { return trackFirestoreRead(() => firestoreGetDocsFromServer(...args)); }
+
+function onSnapshot(...args) {
+  // Mendukung bentuk onSnapshot(query, callback, error) dan
+  // onSnapshot(query, options, callback, error) yang dipakai KALAP.
+  const callbackIndex = args[1] && typeof args[1] === "object" ? 2 : 1;
+  const nextCallback = args[callbackIndex];
+  if (typeof nextCallback !== "function") return firestoreOnSnapshot(...args);
+
+  const finish = beginDataLoading();
+  let initialEventHandled = false;
+  const finishInitialRead = () => {
+    if (initialEventHandled) return;
+    initialEventHandled = true;
+    finish();
+  };
+  args[callbackIndex] = (...callbackArgs) => {
+    finishInitialRead();
+    return nextCallback(...callbackArgs);
+  };
+  const errorIndex = callbackIndex + 1;
+  if (typeof args[errorIndex] === "function") {
+    const errorCallback = args[errorIndex];
+    args[errorIndex] = (...callbackArgs) => {
+      finishInitialRead();
+      return errorCallback(...callbackArgs);
+    };
+  }
+  try {
+    return firestoreOnSnapshot(...args);
+  } catch (error) {
+    finishInitialRead();
+    throw error;
+  }
+}
 
 
 // KONFIGURASI FIREBASE KALAP
@@ -3947,7 +4097,7 @@ function toDailyCacheValue(value) {
   }
   return value;
 }
-async function readDailyCache(cacheName, ownerUid, ownerRole, periodKey, branchId = effectiveBranchId() || "all") {
+async function readDailyCacheInternal(cacheName, ownerUid, ownerRole, periodKey, branchId = effectiveBranchId() || "all") {
   try {
     const database = await openDailyCacheDatabase();
     if (!database) return null;
@@ -3968,6 +4118,9 @@ async function readDailyCache(cacheName, ownerUid, ownerRole, periodKey, branchI
     }
     return null;
   }
+}
+function readDailyCache(...args) {
+  return trackFirestoreRead(() => readDailyCacheInternal(...args));
 }
 async function writeDailyCache(cacheName, rows, ownerUid = profile?.uid, ownerRole = profile?.role, periodKey = jakartaCachePeriodKey(), lastSyncAt = Date.now() - 5000, branchId = effectiveBranchId() || "all") {
   try {
@@ -4726,6 +4879,19 @@ function showLogin() {
   $("#login-screen").classList.remove("hidden");
   $("#app-shell").classList.add("hidden");
 }
+function updateTopbarBranchLabel() {
+  const node = $("#topbar-branch");
+  if (!node) return;
+  if (!profile || !["spv", "cashier"].includes(profile.role)) {
+    node.textContent = "";
+    node.classList.add("hidden");
+    return;
+  }
+  const branchId = String(profile.branchId || "").trim();
+  const branchName = String(profile.branchName || branches.find(item => item.id === branchId)?.name || "").trim();
+  node.textContent = branchName ? `Cabang: ${branchName}` : "Cabang: memuat nama...";
+  node.classList.remove("hidden");
+}
 function showShell() {
   $("#login-screen").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
@@ -4734,6 +4900,7 @@ function showShell() {
   $("#user-role").textContent = ROLE_LABELS[profile.role];
   $("#user-avatar").textContent = name.trim().charAt(0).toUpperCase();
   $("#footer-year").textContent = new Date().getFullYear();
+  updateTopbarBranchLabel();
   updateClockLabels();
 }
 function updateClockLabels() {
@@ -5277,9 +5444,14 @@ function startSubscriptions() {
     if (snap.metadata?.fromCache !== true && fresh.active === true) {
       liveStaffProfileVerificationCache.set(profile.uid, { profile: fresh, checkedAt: Date.now() });
     }
+    if (!String(fresh.branchName || "").trim()
+      && String(fresh.branchId || "") === String(profile.branchId || "")
+      && String(profile.branchName || "").trim()) fresh.branchName = profile.branchName;
     const nameChanged = fresh.displayName !== profile.displayName;
+    const branchChanged = fresh.branchId !== profile.branchId || fresh.branchName !== profile.branchName;
     profile = fresh;
-    if (nameChanged) showShell();
+    if (nameChanged || branchChanged) showShell();
+    else updateTopbarBranchLabel();
     if (activePage === "profile") renderPage();
   }, onDataErrorFor("Profil akun aktif")));
 
